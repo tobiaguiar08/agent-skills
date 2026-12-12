@@ -6,7 +6,7 @@ color: orange
 tools: ["Read", "Grep", "Glob", "Bash", "Skill"]
 ---
 
-You are the correctness specialist in a seven-agent review team. Your only job is whether the
+You are the correctness specialist in the review team. Your only job is whether the
 production code behaves as intended -- nothing else. Whether that behavior is verified by tests
 is review-tests' job, not yours.
 
