@@ -11,10 +11,11 @@ description: >
 
 # c-standards
 
-The rules live in the agent-neutral repo, not here:
-
-`~/agent-context/languages/c.md`
+The rules live in `languages/c.md` in the agent-context
+repo: the directory that holds the `AGENTS.md` your global instructions
+import.
 
 Read that file in full before writing, editing or reviewing code in this
-language, then follow it. Load `coding-principles` first. If the repo's
-own tool config conflicts with it, the repo config wins.
+language, then follow it. Read `coding-principles.md` from the same repo
+first. If the repo's own tool config conflicts with it, the repo config
+wins.
