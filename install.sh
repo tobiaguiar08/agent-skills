@@ -70,13 +70,13 @@ prune() {
 # install_kind <kind> <adapter dir>
 install_kind() {
 	kind=$1 dir=$2
+	[ -d "$dir" ] && prune "$dir"
 	[ -d "$repo/$kind" ] || return 0
 	if [ ! -d "$dir" ]; then
 		[ "$action" = uninstall ] && return 0
 		mkdir -p "$dir"
 		echo "mkdir   $dir"
 	fi
-	prune "$dir"
 	for item in "$repo/$kind"/*; do
 		[ -e "$item" ] || continue
 		link "$item" "$dir/$(basename "$item")"
