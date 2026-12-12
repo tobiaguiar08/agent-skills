@@ -16,7 +16,7 @@
 
 all	scaffold-label	\b(layer|phase|step|part|milestone|iteration)[-_]?[0-9]+\b	Planning/order label leaked. Name things by what they do, not by plan position.
 all	wip-marker	\bwip\b	"wip" is a scratch marker. Describe the actual state, or finish the change.
-all	scratch-suffix	[-_](final|draft|old|copy|bak|backup|tmp|temp)\b	Scratch/version suffix. Use a name that states what the thing is; git tracks history.
+all	scratch-suffix	[-_](final|draft|old|copy|bak|backup|tmp|temp)([^-_a-z0-9]|$)	Scratch/version suffix. Use a name that states what the thing is; git tracks history.
 all	version-scratch	\bv[0-9]+[-_](final|draft|old|new)\b	Versioned scratch label. Drop it; git tracks versions.
 commit	process-ceremony	\b(validated|verified|tested|checked)\s+(with|using|via)\b	Process detail adds no value in a commit body. Explain WHY the change is needed instead.
 commit	reviewed-by	\breviewed\s+by\b	How the change was reviewed is not commit-body content.

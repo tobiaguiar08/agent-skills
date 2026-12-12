@@ -12,7 +12,7 @@ PATTERNS="$SCRIPT_DIR/patterns.txt"
 
 # Expected all-scope hits (must be flagged) and misses (must not be).
 POSITIVES=("# Layer-0 heading" "const phase1 = 1" "handled in step_3" "config_old.json" "status: wip")
-NEGATIVES=("network layer 3 header" "3-phase motor control" "for (step = 0; step < 4; step++)" "the old config" "swiping left")
+NEGATIVES=("network layer 3 header" "3-phase motor control" "for (step = 0; step < 4; step++)" "the old config" "swiping left" "backup/<branch>-<short-old-head>")
 
 # JS classifier: prints "hit" or "miss" for stdin, using only all-scope patterns.
 js_classify() {
@@ -58,6 +58,19 @@ for t in "${NEGATIVES[@]}"; do check "$t" "miss"; done
 
 # Suppression must win in both engines.
 check "# Layer-0 heading  plan-metadata-allow" "miss"
+
+# Commit messages: AI attribution trailers fail, a human co-author and a sign-off pass.
+msg_check() {
+	local text="$1" expect="$2" got tmp; tmp="$(mktemp)"; printf 'x: subject\n\n%s\n' "$text" > "$tmp"
+	if "$CHECK" --message "$tmp" >/dev/null 2>&1; then got=miss; else got=hit; fi
+	rm -f "$tmp"
+	[ "$got" = "$expect" ] || { echo "FAIL message expect=$expect got=$got :: $text"; fails=$((fails + 1)); }
+}
+msg_check "Co-Authored-By: Claude Opus <noreply@anthropic.com>" hit
+msg_check "Claude-Session: 1234" hit
+msg_check "Assisted-by: some-tool" hit
+msg_check "Co-authored-by: Jane Doe <jane@example.com>" miss
+msg_check "Signed-off-by: Jane Doe <jane@example.com>" miss
 
 if [ "$fails" -eq 0 ]; then
 	echo "plan-metadata: all tests passed"

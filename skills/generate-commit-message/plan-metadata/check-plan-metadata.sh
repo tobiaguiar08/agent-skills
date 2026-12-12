@@ -13,7 +13,7 @@
 
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 PATTERNS="${PLAN_METADATA_PATTERNS:-$SCRIPT_DIR/patterns.txt}"
 
 if [ ! -f "$PATTERNS" ]; then
@@ -87,8 +87,11 @@ case "$mode" in
 	staged)
 		# Added lines of staged files only. -z handles filenames with spaces/newlines.
 		mapfile -d '' -t files < <(git diff --cached --name-only -z --diff-filter=ACM)
+		top="$(git rev-parse --show-toplevel)"
 		for f in "${files[@]:-}"; do
 			[ -n "$f" ] || continue
+			# The guard's own patterns and tests quote what they ban.
+			case "$top/$f" in "$SCRIPT_DIR"/*) continue ;; esac
 			git diff --cached -U0 -- "$f" \
 				| grep -E '^\+' | grep -vE '^\+\+\+' | sed 's/^+//' > "$WORK" || true
 			[ -s "$WORK" ] && scan_source "$f" "$WORK" 0
@@ -96,6 +99,11 @@ case "$mode" in
 		;;
 	message)
 		[ -f "$msgfile" ] || { echo "plan-metadata: message file not found: $msgfile" >&2; exit 2; }
+		# AI attribution trailers are banned (Signed-off-by is the only one).
+		grep -iE '^[[:space:]]*(claude-session|assisted-by)[[:space:]]*:|^[[:space:]]*co-authored-by:.*(claude|anthropic|openai|copilot|gpt|gemini|cursor)' "$msgfile" \
+			| while IFS= read -r line; do
+				printf '  [ai-trailer] <commit message>: %s\n        -> AI attribution trailers are banned. Remove the line; commits carry only Signed-off-by.\n' "$line"
+			done >> "$RESULTS" || true
 		# Strip trailers and git comment lines before scanning the body.
 		grep -vE '^(Assisted-by|Signed-off-by|Co-authored-by):' "$msgfile" \
 			| grep -vE '^#' > "$WORK" || true
