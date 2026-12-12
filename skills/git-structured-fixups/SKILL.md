@@ -223,7 +223,7 @@ fixup reverts its target entirely), is a failed attempt. Never guess a conflict 
 
 ### Step 6: Check invariants
 ```sh
-~/.claude/skills/git-structured-fixups/scripts/history_invariants <base> <old-head> tmp/rewrite-<branch> <pre-autosquash-sha> > <artifacts>/invariants.txt 2>&1; echo "exit=$?"
+<skill-dir>/scripts/history_invariants <base> <old-head> tmp/rewrite-<branch> <pre-autosquash-sha> > <artifacts>/invariants.txt 2>&1; echo "exit=$?"
 ```
 Add `--subjects <file>` (expected subjects, oldest first, one per line) only when the approved
 plan changes the commit count or subjects. Checks:
@@ -308,7 +308,8 @@ Use this skill when the user says things like:
 
 ## Recommended helper scripts
 
-This skill ships, in `~/.claude/skills/git-structured-fixups/scripts/`:
+This skill ships, in `scripts/` under this skill's directory (`<skill-dir>`, the directory
+that holds this SKILL.md):
 - `history_invariants [--subjects <file>] <base> <old-head> <new-head> <pre-autosquash-sha>`:
   checks ancestry, no merges, subjects and count, no autosquash leftovers, no empty commits,
   tree equal to the fixup stack, and trailers intact; then prints `git range-diff` and

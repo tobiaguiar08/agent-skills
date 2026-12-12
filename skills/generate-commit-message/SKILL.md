@@ -142,7 +142,8 @@ one large commit.
    - Before committing, run the plan-metadata guard on the staged changes and the
      drafted message; fix any hit before committing (don't rely on memory for the
      no-metadata rule — let the check enforce it):
-     `~/.claude/skills/generate-commit-message/plan-metadata/check-plan-metadata.sh --staged` and, with the
+     `<skill-dir>/plan-metadata/check-plan-metadata.sh --staged` (`<skill-dir>` is the
+     directory that holds this SKILL.md) and, with the
      message written to a file, `... --message <file>`. If the repo has the guard git hooks
      installed, this runs automatically on commit.
    - Sign off using the repo's configured identity: `git commit -s` (relies on

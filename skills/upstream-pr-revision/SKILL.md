@@ -36,7 +36,8 @@ Rules:
   artifact contract. Project inputs (remotes, validation commands, No-Go Zones) come from the
   project CLAUDE.md.
 
-`pr_pin_check` is `~/.claude/skills/upstream-pr-revision/scripts/pr_pin_check <pr-url>`. Run it
+`pr_pin_check` is `<skill-dir>/scripts/pr_pin_check <pr-url>`, where `<skill-dir>` is the
+directory that holds this SKILL.md. Run it
 inside the PR repo with the full PR URL. Exit 0 prints
 `remote=<r> branch=<b> head=<oid> base=<baseRefName>`; exit 1 prints `FAIL <what>: expected X,
 got Y`; exit 2 is a usage or `gh` error. It checks: PR open, current branch is the PR head
