@@ -1,0 +1,63 @@
+# agent-skills
+
+Skills, review agents and commands for AI coding agents, kept small and
+installed by symlink. The rules they apply live in the companion repo
+[agent-context](https://github.com/tobiaguiar08/agent-context); these
+files hold procedures and point to those rules instead of restating
+them.
+
+## Layout
+
+| Path | Content |
+|---|---|
+| `skills/<name>/` | `SKILL.md` plus the scripts and references it uses |
+| `agents/<name>.md` | Subagent definitions (Claude Code) |
+| `commands/<name>.md` | Slash commands (Claude Code) |
+| `install.sh` | Links everything into each supported agent |
+
+## Install
+
+Install agent-context first, then:
+
+    ./install.sh
+
+The installer links each item into the agent's config directory. It
+never replaces a file or directory it did not create: it reports a
+conflict and exits non-zero, so move the old copy away and re-run.
+Re-running is safe. Links whose target was removed from the repo are
+pruned.
+
+    ./install.sh --uninstall
+
+removes only the links that point into this repo.
+
+## Adapters
+
+| Agent | Installed |
+|---|---|
+| Claude Code | skills, agents, commands into `~/.claude/` |
+| Codex, Gemini CLI, OpenCode | not supported yet |
+
+An adapter is added only once its skills directory is confirmed in that
+agent's documentation.
+
+## Dependencies
+
+- agent-context, wired into the agent's global instructions. The
+  installer warns when it is missing.
+- `git`; `gh` for `upstream-pr-revision`; `bash` for the plan-metadata
+  guard in `generate-commit-message`.
+- After pulling changes to the guard, re-run its `install-hooks.sh` if
+  you use the git hooks.
+
+## Local overlay
+
+Machine or personal data never goes in a tracked file. It goes in
+`.local/` (ignored by git). A skill that needs a value from there and
+does not find it stops and names the missing key. Other local skills
+are not part of this repo.
+
+## Credits
+
+`skills/humanizer` is by Siqi Chen, MIT licensed, see its `LICENSE`.
+Everything else: MIT, see `LICENSE`.
