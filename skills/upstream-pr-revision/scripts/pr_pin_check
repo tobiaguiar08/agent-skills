@@ -1,0 +1,120 @@
+#!/bin/sh
+# pr_pin_check - verify the checked-out repo state matches an open GitHub PR's
+# head. Matches remotes on their raw configured URL (never the insteadOf-
+# rewritten form), so it works correctly under URL rewrite rules.
+#
+# Usage: pr_pin_check <pr-url>
+# Run inside the PR repo. Exit 0 and a summary line on success; exit 1 and a
+# "FAIL <what>: expected X, got Y" line on a mismatch; exit 2 on usage or
+# gh errors.
+set -eu
+
+usage() {
+    echo "usage: pr_pin_check <pr-url>" >&2
+}
+
+if [ "$#" -ne 1 ]; then
+    usage
+    exit 2
+fi
+pr_url=$1
+
+fail() {
+    echo "FAIL $1: expected $2, got $3"
+    exit 1
+}
+
+# normalize_remote_url: strip a trailing .git and slashes, keep only the
+# last two path components after "github.com:" or "github.com/", lowercase.
+normalize_remote_url() {
+    v=$1
+    while [ "${v%/}" != "$v" ]; do
+        v=${v%/}
+    done
+    case "$v" in
+        *.git) v=${v%.git} ;;
+    esac
+    while [ "${v%/}" != "$v" ]; do
+        v=${v%/}
+    done
+    case "$v" in
+        *github.com:*) v=${v##*github.com:} ;;
+        *github.com/*) v=${v##*github.com/} ;;
+        *) v="" ;;
+    esac
+    last=${v##*/}
+    rest=${v%/*}
+    if [ "$rest" = "$v" ]; then
+        v=$last
+    else
+        second=${rest##*/}
+        v="$second/$last"
+    fi
+    printf '%s' "$v" | tr '[:upper:]' '[:lower:]'
+}
+
+tsv=$(gh pr view "$pr_url" \
+    --json headRefName,headRefOid,headRepositoryOwner,headRepository,baseRefName,state \
+    --jq '[.headRefName,.headRefOid,.headRepositoryOwner.login,.headRepository.name,.baseRefName,.state]|@tsv') \
+    || { echo "gh pr view failed for $pr_url" >&2; exit 2; }
+
+head_ref_name=$(printf '%s' "$tsv" | cut -f1)
+head_ref_oid=$(printf '%s' "$tsv" | cut -f2)
+head_owner=$(printf '%s' "$tsv" | cut -f3)
+head_name=$(printf '%s' "$tsv" | cut -f4)
+base_ref_name=$(printf '%s' "$tsv" | cut -f5)
+pr_state=$(printf '%s' "$tsv" | cut -f6)
+
+[ "$pr_state" = "OPEN" ] || fail "state" "OPEN" "$pr_state"
+
+current_branch=$(git symbolic-ref --short HEAD 2>/dev/null) \
+    || fail "branch" "$head_ref_name" "(detached HEAD)"
+[ "$current_branch" = "$head_ref_name" ] || fail "branch" "$head_ref_name" "$current_branch"
+
+target=$(printf '%s/%s' "$head_owner" "$head_name" | tr '[:upper:]' '[:lower:]')
+
+config_lines=$(git config --get-regexp '^remote\..*\.url$' 2>/dev/null) || config_lines=""
+
+oldifs=$IFS
+IFS='
+'
+set -f
+set -- $config_lines
+set +f
+IFS=$oldifs
+
+match_count=0
+remote=""
+for line in "$@"; do
+    [ -n "$line" ] || continue
+    key=${line%% *}
+    value=${line#* }
+    rname=${key#remote.}
+    rname=${rname%.url}
+    norm=$(normalize_remote_url "$value")
+    if [ "$norm" = "$target" ]; then
+        match_count=$((match_count + 1))
+        remote=$rname
+    fi
+done
+
+[ "$match_count" -eq 1 ] || fail "remote" "exactly one match for $target" "$match_count"
+
+pushurl=$(git config --get "remote.$remote.pushurl" 2>/dev/null) || pushurl=""
+if [ -n "$pushurl" ]; then
+    norm_pushurl=$(normalize_remote_url "$pushurl")
+    [ "$norm_pushurl" = "$target" ] || echo "WARN pushurl"
+fi
+
+branch_remote=$(git config --get "branch.$current_branch.remote" 2>/dev/null) || branch_remote=""
+if [ -n "$branch_remote" ]; then
+    [ "$branch_remote" = "$remote" ] || fail "branch-remote" "$remote" "$branch_remote"
+fi
+
+remote_oid=$(git ls-remote "$remote" "refs/heads/$head_ref_name" | cut -f1)
+[ "$remote_oid" = "$head_ref_oid" ] || fail "remote-head" "$head_ref_oid" "${remote_oid:-<none>}"
+
+local_oid=$(git rev-parse HEAD)
+[ "$local_oid" = "$head_ref_oid" ] || fail "local-head" "$head_ref_oid" "$local_oid"
+
+echo "remote=$remote branch=$current_branch head=$local_oid base=$base_ref_name"

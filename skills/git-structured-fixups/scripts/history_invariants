@@ -1,0 +1,245 @@
+#!/bin/sh
+# history_invariants - verify a rewritten commit range after an interactive
+# autosquash rebase.
+#
+# Runs 7 checks against <base>..<new-head>, comparing it with <base>..<old-head>
+# and with the pre-autosquash tip:
+#   1. ancestry               - <base> is an ancestor of both heads
+#   2. no-merges               - no merge commits in <base>..<new-head>
+#   3. subjects                 - <base>..<new-head> subjects match <base>..<old-head>
+#                                 (or an explicit --subjects <file> list)
+#   4. no-autosquash-leftovers  - no fixup!/amend!/squash! subject remains
+#   5. no-empty-commits         - no commit in <base>..<new-head> is empty
+#   6. tree-matches-fixup-stack - <new-head> tree matches <pre-autosquash-sha> tree
+#   7. trailers                 - trailers preserved across the rewrite
+# Prints PASS <name> or FAIL <name>: <detail> for each, then two informational
+# sections (range-diff, diffstat). Must be run inside the repository.
+set -eu
+
+usage() {
+	cat <<'EOF'
+usage: history_invariants [--subjects <file>] <base> <old-head> <new-head> <pre-autosquash-sha>
+
+Runs 7 invariant checks on a rewritten commit range and prints PASS/FAIL for
+each. Exit status: 0 all checks passed, 1 a check failed, 2 usage error or an
+unresolvable revision.
+
+  --subjects <file>  expected post-rewrite subjects, one per line, in
+                      <base>..<new-head> order. Use this when the commit
+                      count is expected to change (e.g. a commit was
+                      intentionally dropped); without it, check 3 expects
+                      the same subjects as <base>..<old-head>.
+
+LIMITATION (check 7, trailers): old and new commits are paired by position
+when <base>..<old-head> and <base>..<new-head> have the same commit count,
+else by subject text. An equal count with one commit dropped and a
+different one added pairs the wrong commits by position, which can produce
+a false FAIL.
+EOF
+}
+
+pass_check() {
+	printf 'PASS %s\n' "$1"
+}
+
+fail_check() {
+	name=$1
+	shift
+	printf 'FAIL %s: %s\n' "$name" "$*"
+	fail=1
+}
+
+resolve_commit() {
+	git rev-parse --verify --quiet "$1^{commit}" 2>/dev/null || true
+}
+
+fail=0
+subjects_file=
+
+while [ $# -gt 0 ]; do
+	case "$1" in
+	-h | --help)
+		usage
+		exit 0
+		;;
+	--subjects)
+		if [ $# -lt 2 ]; then
+			usage >&2
+			exit 2
+		fi
+		subjects_file=$2
+		shift 2
+		;;
+	--)
+		shift
+		break
+		;;
+	-*)
+		usage >&2
+		exit 2
+		;;
+	*)
+		break
+		;;
+	esac
+done
+
+if [ $# -ne 4 ]; then
+	usage >&2
+	exit 2
+fi
+
+base=$1
+old=$2
+new=$3
+pre=$4
+
+if [ -n "$subjects_file" ] && [ ! -r "$subjects_file" ]; then
+	printf 'history_invariants: cannot read --subjects file: %s\n' "$subjects_file" >&2
+	exit 2
+fi
+
+base_sha=$(resolve_commit "$base")
+old_sha=$(resolve_commit "$old")
+new_sha=$(resolve_commit "$new")
+pre_sha=$(resolve_commit "$pre")
+
+if [ -z "$base_sha" ]; then
+	printf 'history_invariants: cannot resolve base <%s> as a commit\n' "$base" >&2
+	exit 2
+fi
+if [ -z "$old_sha" ]; then
+	printf 'history_invariants: cannot resolve old-head <%s> as a commit\n' "$old" >&2
+	exit 2
+fi
+if [ -z "$new_sha" ]; then
+	printf 'history_invariants: cannot resolve new-head <%s> as a commit\n' "$new" >&2
+	exit 2
+fi
+if [ -z "$pre_sha" ]; then
+	printf 'history_invariants: cannot resolve pre-autosquash-sha <%s> as a commit\n' "$pre" >&2
+	exit 2
+fi
+
+# 1. ancestry
+if git merge-base --is-ancestor "$base_sha" "$old_sha" && git merge-base --is-ancestor "$base_sha" "$new_sha"; then
+	pass_check ancestry
+else
+	fail_check ancestry "$base is not an ancestor of both $old (old-head) and $new (new-head)"
+fi
+
+# 2. no-merges
+merges=$(git rev-list --merges "$base_sha".."$new_sha")
+if [ -z "$merges" ]; then
+	pass_check no-merges
+else
+	fail_check no-merges "merge commit(s) in range: $(printf '%s' "$merges" | tr '\n' ' ')"
+fi
+
+# 3. subjects
+new_subjects=$(git log --reverse --format=%s "$base_sha".."$new_sha")
+if [ -n "$subjects_file" ]; then
+	expected_subjects=$(cat "$subjects_file")
+else
+	expected_subjects=$(git log --reverse --format=%s "$base_sha".."$old_sha")
+fi
+if [ "$new_subjects" = "$expected_subjects" ]; then
+	pass_check subjects
+else
+	fail_check subjects "expected [$expected_subjects] got [$new_subjects]"
+fi
+
+# 4. no-autosquash-leftovers
+leftovers=$(git log --format=%s "$base_sha".."$new_sha" | grep -E '^(fixup|amend|squash)! ' || true)
+if [ -z "$leftovers" ]; then
+	pass_check no-autosquash-leftovers
+else
+	fail_check no-autosquash-leftovers "leftover subject(s): $(printf '%s' "$leftovers" | tr '\n' '|')"
+fi
+
+# 5. no-empty-commits
+empty_commits=
+for c in $(git rev-list --reverse "$base_sha".."$new_sha"); do
+	if git diff-tree --quiet "${c}^" "$c" 2>/dev/null; then
+		empty_commits="$empty_commits $c"
+	fi
+done
+if [ -z "$empty_commits" ]; then
+	pass_check no-empty-commits
+else
+	fail_check no-empty-commits "empty commit(s):$empty_commits"
+fi
+
+# 6. tree-matches-fixup-stack
+pre_tree=$(git rev-parse "${pre_sha}^{tree}")
+new_tree=$(git rev-parse "${new_sha}^{tree}")
+if [ "$pre_tree" = "$new_tree" ]; then
+	pass_check tree-matches-fixup-stack
+else
+	fail_check tree-matches-fixup-stack "pre-autosquash tree $pre_tree != new-head tree $new_tree"
+fi
+
+# 7. trailers
+tmpdir=$(mktemp -d "${TMPDIR:-/tmp}/history_invariants.XXXXXX")
+trap 'rm -rf "$tmpdir"' EXIT
+
+git log --reverse --format='%H%x09%s' "$base_sha".."$old_sha" >"$tmpdir/old.tsv"
+git log --reverse --format='%H%x09%s' "$base_sha".."$new_sha" >"$tmpdir/new.tsv"
+cut -f2- "$tmpdir/old.tsv" >"$tmpdir/old_subjects"
+
+old_count=$(wc -l <"$tmpdir/old.tsv" | tr -d ' ')
+new_count=$(wc -l <"$tmpdir/new.tsv" | tr -d ' ')
+
+trailer_fail=
+
+if [ "$old_count" -eq "$new_count" ]; then
+	i=1
+	while [ "$i" -le "$old_count" ]; do
+		old_c_sha=$(sed -n "${i}p" "$tmpdir/old.tsv" | cut -f1)
+		new_c_sha=$(sed -n "${i}p" "$tmpdir/new.tsv" | cut -f1)
+		old_tr=$(git log -1 --format='%(trailers:only,unfold)' "$old_c_sha")
+		new_tr=$(git log -1 --format='%(trailers:only,unfold)' "$new_c_sha")
+		if [ "$old_tr" != "$new_tr" ]; then
+			trailer_fail="$trailer_fail $new_c_sha"
+		fi
+		i=$((i + 1))
+	done
+else
+	j=1
+	while [ "$j" -le "$new_count" ]; do
+		new_c_sha=$(sed -n "${j}p" "$tmpdir/new.tsv" | cut -f1)
+		new_subject=$(sed -n "${j}p" "$tmpdir/new.tsv" | cut -f2-)
+		match_count=$(grep -Fxc "$new_subject" "$tmpdir/old_subjects" || true)
+		if [ "$match_count" -eq 1 ]; then
+			line_no=$(grep -Fxn "$new_subject" "$tmpdir/old_subjects" | cut -d: -f1)
+			old_c_sha=$(sed -n "${line_no}p" "$tmpdir/old.tsv" | cut -f1)
+			old_tr=$(git log -1 --format='%(trailers:only,unfold)' "$old_c_sha")
+			new_tr=$(git log -1 --format='%(trailers:only,unfold)' "$new_c_sha")
+			if [ "$old_tr" != "$new_tr" ]; then
+				trailer_fail="$trailer_fail $new_c_sha"
+			fi
+		else
+			new_tr=$(git log -1 --format='%(trailers:only,unfold)' "$new_c_sha")
+			if ! printf '%s\n' "$new_tr" | grep -q '^Signed-off-by:'; then
+				trailer_fail="$trailer_fail $new_c_sha"
+			fi
+		fi
+		j=$((j + 1))
+	done
+fi
+
+if [ -z "$trailer_fail" ]; then
+	pass_check trailers
+else
+	fail_check trailers "trailer mismatch or missing Signed-off-by for:$trailer_fail"
+fi
+
+printf '%s\n' '' '-- range-diff (informational) --'
+git range-diff --creation-factor=100 "$base_sha" "$old_sha" "$new_sha" || true
+printf '%s\n' '' '-- diffstat old-head..new-head (informational) --'
+git diff --stat "$old_sha" "$new_sha" || true
+
+if [ "$fail" -ne 0 ]; then
+	exit 1
+fi
+exit 0

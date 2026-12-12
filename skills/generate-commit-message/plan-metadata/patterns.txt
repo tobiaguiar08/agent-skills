@@ -1,0 +1,26 @@
+# Plan-metadata patterns: the single source of truth for the check script,
+# the git hook templates, and the pi write-hook extension.
+#
+# Format: TAB-separated  <scope>\t<id>\t<regex>\t<hint>
+#   scope: "all"    -> checked in code, files, and commit messages (write-hook uses these)
+#          "commit" -> checked only in commit messages (git commit-msg hook / commit path)
+#   regex: ERE, compatible with BOTH GNU `grep -E` and JS RegExp; matched case-insensitively.
+#          Keep to the common subset: \b \s [0-9] [-_]? (a|b) — no lookahead/backrefs, no
+#          POSIX [[:class:]] (JS can't parse those).
+#   hint:  short reason shown when the pattern matches.
+#
+# Tuning notes: label patterns require the digit to be adjacent or joined by -/_ (e.g.
+# "Layer-0", "phase1", "step_3") and deliberately do NOT match space-separated prose like
+# "network layer 3" or "phase 2 clock", to keep false positives low on embedded/HW wording.
+# Add "plan-metadata-allow" anywhere on a line to suppress a true positive.
+
+all	scaffold-label	\b(layer|phase|step|part|milestone|iteration)[-_]?[0-9]+\b	Planning/order label leaked. Name things by what they do, not by plan position.
+all	wip-marker	\bwip\b	"wip" is a scratch marker. Describe the actual state, or finish the change.
+all	scratch-suffix	[-_](final|draft|old|copy|bak|backup|tmp|temp)\b	Scratch/version suffix. Use a name that states what the thing is; git tracks history.
+all	version-scratch	\bv[0-9]+[-_](final|draft|old|new)\b	Versioned scratch label. Drop it; git tracks versions.
+commit	process-ceremony	\b(validated|verified|tested|checked)\s+(with|using|via)\b	Process detail adds no value in a commit body. Explain WHY the change is needed instead.
+commit	reviewed-by	\breviewed\s+by\b	How the change was reviewed is not commit-body content.
+commit	tool-mention	\bused\s+(the\s+)?tool\b	Don't record which tools were used in the commit message.
+commit	subagent-mention	\bsub-?agent\b	Don't reference subagents in commit messages.
+commit	model-mention	\b(claude|gpt-?[0-9]|sonnet|opus|haiku|gemini|llama)\b	Model names do not belong in commit messages.
+commit	plan-reference	\b(as planned|per the plan|in a later (phase|step|commit)|roadmap)\b	Don't reference the plan/roadmap in history.
