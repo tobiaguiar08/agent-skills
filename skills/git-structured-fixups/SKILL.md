@@ -22,9 +22,9 @@ compatibility: >
 
 This skill is for post-review history refinement on a branch that already has a meaningful commit stack.
 
-It is designed to be **orthogonal to RPI**:
-- it may read RPI artifacts for context
-- it must not take ownership of active unfinished RPI state
+It is designed to be **orthogonal to `plan-implement-review`**:
+- it may read that workflow's artifacts (`.local/pir-<task>/`) for context
+- it must not take ownership of an unfinished run of that workflow
 - it must not rewrite the active source branch in place by default
 
 ## Primary rule
@@ -56,7 +56,8 @@ Before doing any rewrite work:
 - create a backup branch `backup/<branch>-<short-old-head>`
 - create a `tmp/rewrite-<branch>` branch
 - record status under `.local/<task>/git-structured-fixups/` (see "Local artifact contract")
-- stop if active unfinished RPI work appears to own the branch unless the user explicitly overrides
+- stop if an unfinished `plan-implement-review` run appears to own the branch unless the user
+  explicitly overrides
 
 Do not:
 - rewrite the original source branch directly by default
@@ -315,10 +316,3 @@ that holds this SKILL.md):
   tree equal to the fixup stack, and trailers intact; then prints `git range-diff` and
   `git diff --stat`. Exit 0 pass, 1 any `FAIL`, 2 usage error or bad rev.
 
-This repo may include helper scripts for mechanical support such as:
-- `scripts/git_structured_fixups/parse_comments.py`
-- `scripts/git_structured_fixups/map_fixup_targets.py`
-- `scripts/git_structured_fixups/snapshot_rebase_conflict.py`
-- `scripts/git_structured_fixups/record_empty_commit.py`
-
-Use them when available for ingestion, owner-ranking, and artifact generation. Do not treat them as the authoritative source of nuanced semantic interpretation.
