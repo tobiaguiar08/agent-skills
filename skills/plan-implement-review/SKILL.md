@@ -3,11 +3,10 @@ name: plan-implement-review
 description: >
   The full delivery workflow for real, non-trivial implementation work: plan first, have the
   plan challenged by the reviewer subagent, then implement phase-by-phase with per-phase code
-  review before each commit, escalating through model tiers on repeated failure. Use in dev
-  mode for any task that is multi-step, will be committed, or is relied on afterwards. Do NOT
+  review before each commit, escalating through model tiers on repeated failure. Use for
+  any task that is multi-step, will be committed, or is relied on afterwards. Do NOT
   use it for trivial one-liners, quick edits, or throwaway/exploratory work — those skip
-  straight to doing the work (with the lightweight implementation-review gate where it applies).
-  Supersedes running implementation-review alone for substantial tasks.
+  straight to doing the work (small kept changes still get one reviewer pass).
 ---
 
 # Plan → Implement → Review
@@ -24,7 +23,7 @@ committed and relied on afterwards.
 
 **Skip it — just do the work directly** when the task is genuinely small or disposable: a
 one-line fix, a rename, a config tweak, a one-off debug/exploration script whose output is read
-once and discarded. Small kept changes still get the lightweight `implementation-review` gate
+once and discarded. Small kept changes still get one `reviewer` pass on the diff
 before "done"; throwaway work gets nothing. When unsure, err toward the full workflow.
 
 ## Phase 1 — Plan
@@ -57,9 +56,9 @@ Are boundaries right (no feature mixed with unrelated refactor)? Is any phase un
 for its assigned tier? Are risks/assumptions surfaced? Is anything missing (tests, docs,
 migration)?
 
-Revise the plan until the reviewer's critical/high concerns are resolved. Only then implement.
-If plan and reviewer don't converge after ~3 revision rounds, stop and bring the disagreement
-to the user rather than looping.
+Revise the plan until the reviewer's verdict is APPROVE, using the scale, verdict and
+three-round stop of the plan-review gate in agent-context `working-rules.md`. Only then
+implement.
 
 ## Phase 3 — Implement each phase (tiered, with retry/escalation)
 
@@ -78,17 +77,17 @@ tier, set with the Agent tool's `model` parameter (Claude Code):
 Give the subagent: the phase spec, the relevant `coding-principles` / language-standards rules,
 the exact verify commands, and, on any attempt after the first, the accumulated failure log.
 
-**Exception:** a phase that touches a file in `coding-principles`' critical-zones list is not
-delegated to any of the above, regardless of its assigned tier. Per `dev-mode`'s confirmation
-rule, the orchestrating session (this session) implements it directly, so the required
-per-instance confirmation can happen in real time. Phase 4 review still applies unchanged.
+**Critical zones:** a phase that touches a zone from agent-context `coding-principles.md`
+follows the critical-zone rules in agent-context `languages/c.md` ("Concurrency, ISRs and
+timing"): its Phase 4 reviewer gets only the code and the hardware facts, the change states its
+assumptions, and the phase ships the stress tests those rules require.
 
 Note the intentional asymmetry: a phase that starts at `low` can get up to 9 attempts before
 the hard stop; one that starts at `high` gets only 3. That is by design — complex phases get
 fewer blind retries, not more.
 
 **A phase attempt FAILS when** it doesn't build/run, its verify tests fail, or it can't satisfy
-the per-phase code review's critical/high findings (Phase 4).
+the per-phase code review's CRITICAL or MAJOR findings (Phase 4).
 
 **Retry + escalation policy:**
 
@@ -119,12 +118,12 @@ contract is build-only plus reviewer confirmation — the implementer must say s
 stalling or fabricating a test result.
 
 When that contract is met, delegate the changed files to the
-`reviewer` subagent (per the `implementation-review` skill: name the files, the axes
-— security / readability / best practices — and ask for severity-ranked findings).
+`reviewer` subagent: name the files and the axes (correctness, security, readability) and
+ask for findings on the agent-context `working-rules.md` scale.
 
-- **Critical / High:** must be fixed before committing this phase. Feed the findings back to
+- **CRITICAL / MAJOR:** must be fixed before committing this phase. Feed the findings back to
   the implementer as the next attempt (counts against the retry policy above).
-- **Medium / Low:** fix if cheap; otherwise note explicitly why deferred. Never silently drop.
+- **MINOR:** fix if cheap; otherwise note explicitly why deferred. Never silently drop.
 
 ## Phase 5 — Commit the phase
 
@@ -139,5 +138,5 @@ plan says otherwise: fold changes into their owning commits via `git-structured-
 ## Finishing
 
 When all phases are landed, summarise to the user: the phases delivered, any deferred
-Medium/Low findings, any tier escalations that happened, and anything that stopped short. Leave
+MINOR findings, any tier escalations that happened, and anything that stopped short. Leave
 `.local/pir-<task>/` in place for reference; it is git-ignored and safe to delete.
