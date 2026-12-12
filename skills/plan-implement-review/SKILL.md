@@ -68,14 +68,12 @@ task (e.g. `add-uart-driver`). Create it if needed, and confirm `.local/` is act
 git-ignored (`git check-ignore .local`) before writing — it must never be staged or committed.
 Failure logs and helper artifacts live here.
 
-For each phase, in order, delegate to the implementer subagent at the phase's current tier:
+For each phase, in order, delegate to the `implementer` subagent at the phase's current
+tier, set with the Agent tool's `model` parameter (Claude Code):
 
-- `low` → `implementer-low` (haiku)
-- `mid` → `worker` (sonnet) — `worker` has no built-in implementer contract, so the task you
-  give it must include the same rules the dedicated implementers carry inline: implement the
-  phase exactly without expanding scope, stop and report if the spec looks wrong, and end with
-  the `SUCCESS`/`STUCK` output format (Completed / Files Changed / Verification / If STUCK).
-- `high` → `implementer-high` (opus)
+- `low` → `model: haiku`
+- `mid` → `model: sonnet`
+- `high` → `model: opus`
 
 Give the subagent: the phase spec, the relevant `coding-principles` / language-standards rules,
 the exact verify commands, and, on any attempt after the first, the accumulated failure log.
