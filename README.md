@@ -43,6 +43,8 @@ agent's documentation.
 
 ## Dependencies
 
+- Python 3.11 or newer for `chat-history`; `pytest`, `ruff` and `mypy`
+  to work on it.
 - agent-context, wired into the agent's global instructions. The
   installer warns when it is missing.
 - `git`; `gh` for `upstream-pr-revision`; `bash` for the plan-metadata
