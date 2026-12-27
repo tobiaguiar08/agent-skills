@@ -13,6 +13,7 @@ them.
 | `skills/<name>/` | `SKILL.md` plus the scripts and references it uses |
 | `agents/<name>.md` | Subagent definitions (Claude Code) |
 | `commands/<name>.md` | Slash commands (Claude Code) |
+| `bin/agent-memory` | Shared memory for all agents, safe for parallel writers |
 | `install.sh` | Links everything into each supported agent |
 
 ## Install
@@ -45,6 +46,23 @@ An adapter is added only once its skills directory is confirmed for that
 agent. Some skills assume Claude Code: `chat-history` searches its
 sessions only, and `plan-implement-review` and `upstream-pr-revision`
 expect subagents.
+
+## Shared memory
+
+Facts live in a private git repo of your own, one Markdown file each. On
+a new machine, after `./install.sh`:
+
+    agent-memory install git@github.com:<you>/agent-memory.git
+
+It clones to `~/agent-memory` (`AGENT_MEMORY_DIR` overrides). `sync`,
+`read`, `save` and `remove` do the rest; see `agent-memory -h`.
+
+Parallel updates cannot overwrite each other: one command at a time per
+clone, a change to an existing fact must name the version it read, a
+change is built on the origin's head and pushed before the local copy
+moves, and `MEMORY.md` is generated, never merged. Two different files
+stating the same fact are not detected. Needs Linux, macOS or WSL,
+Python 3.11 and `~/.local/bin` on `PATH`.
 
 ## Dependencies
 

@@ -1,0 +1,350 @@
+#!/usr/bin/env python3
+"""Read and update a shared agent memory: a git repo of Markdown facts.
+
+A change is built on origin/main without touching the working tree, pushed,
+and only then fast-forwarded into the local copy. Nothing is ever merged or
+reset: a writer that loses the push race rebuilds on the newer head, and
+MEMORY.md is generated from the fact files.
+
+Exit codes: 0 done, 1 refused, 2 usage, 3 the fact changed (read it again),
+4 not synchronised with origin.
+"""
+
+import argparse
+import datetime
+import fcntl
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import time
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from pathlib import Path
+
+ROOT = Path(os.environ.get("AGENT_MEMORY_DIR") or Path.home() / "agent-memory")
+TIMEOUT = float(os.environ.get("AGENT_MEMORY_TIMEOUT") or 30)
+BRANCH = "main"
+UPSTREAM = f"refs/remotes/origin/{BRANCH}"
+INDEX = "MEMORY.md"
+INDEX_LIMIT = 200
+ATTEMPTS = 20
+REFUSALS = 4  # a push refused while origin has not moved may be a held ref lock
+# Inherited from a hook or wrapper, these would point git at another repo.
+REDIRECTS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_COMMON_DIR")
+TYPES = ("user", "feedback", "project", "reference")
+FACT = re.compile(r"(global|projects/[A-Za-z0-9_][A-Za-z0-9._-]*)/[a-z0-9][a-z0-9-]*\.md")
+SECRET = re.compile(
+    r"-----BEGIN [A-Z ]*PRIVATE KEY|\bgh[pousr]_\w{30}|\bgithub_pat_\w{30}"
+    r"|\bsk-[A-Za-z0-9_-]{30}|\bAKIA[0-9A-Z]{16}|\bxox[abp]-[0-9A-Za-z-]{20}"
+)
+
+Changes = dict[str, str | None]
+
+
+class Failure(Exception):
+    def __init__(self, message: str, code: int = 1) -> None:
+        super().__init__(message)
+        self.code = code
+
+
+def git(
+    *args: str, stdin: str | None = None, check: bool = True, env: dict[str, str] | None = None
+) -> subprocess.CompletedProcess[str]:
+    """Run git in the memory repo; never prompts, never outlives TIMEOUT."""
+    environment = {
+        "GIT_SSH_COMMAND": "ssh -o BatchMode=yes -o ConnectTimeout=10",
+        **{key: value for key, value in os.environ.items() if key not in REDIRECTS},
+        "GIT_TERMINAL_PROMPT": "0",
+        **(env or {}),
+    }
+    try:
+        done = subprocess.run(
+            ["git", "-C", str(ROOT), *args],
+            input=stdin,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=TIMEOUT,
+            env=environment,
+        )
+    except subprocess.TimeoutExpired:
+        done = subprocess.CompletedProcess(args, 124, "", f"timed out after {TIMEOUT:g}s")
+    except UnicodeError as error:
+        raise Failure(f"git {' '.join(args)}: not UTF-8 text") from error
+    if check and done.returncode:
+        raise Failure(f"git {args[0]}: {done.stderr.strip()}", 4)
+    return done
+
+
+def resolve(ref: str) -> str | None:
+    done = git("rev-parse", "-q", "--verify", ref, check=False)
+    if done.returncode not in (0, 1):
+        raise Failure(f"git rev-parse {ref}: {done.stderr.strip()}", 4)
+    return done.stdout.strip() if done.returncode == 0 else None
+
+
+def is_ancestor(old: str, new: str) -> bool:
+    return git("merge-base", "--is-ancestor", old, new, check=False).returncode == 0
+
+
+@contextmanager
+def locked() -> Iterator[None]:
+    """One command at a time per clone; the kernel drops the lock on exit."""
+    if not (ROOT / ".git").is_dir():
+        raise Failure(f"{ROOT} is not a memory clone; run: agent-memory install <url>")
+    with (ROOT / ".git" / "agent-memory.lock").open("w") as handle:
+        deadline = time.monotonic() + 4 * TIMEOUT
+        while True:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() > deadline:
+                    raise Failure("another agent-memory command holds the lock", 4) from None
+                time.sleep(0.05)
+        yield
+
+
+def fast_forward() -> None:
+    git("merge", "-q", "--ff-only", "--no-overwrite-ignore", UPSTREAM)
+
+
+def sync() -> str | None:
+    """Bring the local copy to origin's head and return that head."""
+    git("fetch", "-q", "--prune", "origin")
+    if git("symbolic-ref", "HEAD", check=False).stdout.strip() != f"refs/heads/{BRANCH}":
+        raise Failure(f"{ROOT} is not on branch {BRANCH}")
+    if git("status", "--porcelain").stdout:
+        raise Failure(f"{ROOT} has uncommitted changes; see: git -C {ROOT} status")
+    local, remote = resolve("HEAD"), resolve(UPSTREAM)
+    if local and not (remote and is_ancestor(local, remote)):
+        raise Failure(f"{ROOT} has commits that are not on origin", 4)
+    if remote:
+        fast_forward()
+    return remote
+
+
+def show(head: str | None, path: str) -> str | None:
+    # Absence must come from a successful listing, never from a failed command.
+    if head is None or not git("ls-tree", head, "--", path).stdout:
+        return None
+    return git("cat-file", "blob", f"{head}:{path}").stdout
+
+
+def blob_id(content: str) -> str:
+    return git("hash-object", "--stdin", stdin=content).stdout.strip()
+
+
+def index_line(path: str, content: str) -> str:
+    summary = re.search(r"\A---\n(?:.*\n)*?summary: (.+)\n(?:.*\n)*?---\n", content)
+    title = re.search(r"^# (.+)$", content, re.MULTILINE)
+    if not summary or not title:
+        raise Failure(f"{path}: needs a 'summary:' field and a '# title' line")
+    return f"- [{title[1]}]({path}): {summary[1]}"
+
+
+def build_index(head: str | None, changes: Changes) -> str:
+    listed = git("ls-tree", "-r", "--name-only", head).stdout.split("\n") if head else []
+    facts = {path: None for path in listed if FACT.fullmatch(path)} | changes
+    lines = [
+        index_line(path, content)
+        for path in sorted(facts)
+        if (content := facts[path] if path in changes else show(head, path)) is not None
+    ]
+    text = "\n".join(["# Memory index", "", *lines]) + "\n"
+    old = (show(head, INDEX) or "").count("\n")
+    if text.count("\n") >= INDEX_LIMIT and text.count("\n") > old:
+        raise Failure(f"{INDEX} would reach {INDEX_LIMIT} lines; drop or merge facts first")
+    return text
+
+
+def commit(head: str | None, changes: Changes, subject: str) -> str:
+    """Create a commit on head in a throwaway index; return its id."""
+    with tempfile.TemporaryDirectory() as scratch:
+        env = {"GIT_INDEX_FILE": str(Path(scratch) / "index")}
+        git("read-tree", head or "--empty", env=env)
+        for path, content in {**changes, INDEX: build_index(head, changes)}.items():
+            if content is None:
+                git("update-index", "--force-remove", path, env=env)
+            else:
+                blob = git("hash-object", "-w", "--stdin", stdin=content).stdout.strip()
+                git("update-index", "--add", "--cacheinfo", f"100644,{blob},{path}", env=env)
+        tree = git("write-tree", env=env).stdout.strip()
+    signer = git("var", "GIT_COMMITTER_IDENT").stdout.rsplit(" ", 2)[0]
+    parent = ["-p", head] if head else []
+    message = f"{subject}\n\nSigned-off-by: {signer}\n"
+    # commit-tree ignores commit.gpgsign, so honour it here.
+    setting = git("config", "--bool", "commit.gpgsign", check=False).stdout.strip()
+    sign = ["-S"] if setting == "true" else []
+    return git("commit-tree", *sign, tree, *parent, stdin=message).stdout.strip()
+
+
+def publish(plan: Callable[[str | None], Changes], subject: str) -> bool:
+    """Apply plan to origin's head. False when there is nothing to change."""
+    refused = 0
+    for attempt in range(ATTEMPTS):
+        head = sync()
+        changes = plan(head)
+        if not changes:
+            return False
+        new = commit(head, changes, subject)
+        pushed = git("push", "-q", "origin", f"{new}:refs/heads/{BRANCH}", check=False)
+        if pushed.returncode:
+            # The exit status does not say whether the ref moved; origin does.
+            if git("fetch", "-q", "--prune", "origin", check=False).returncode:
+                raise Failure("outcome unknown, origin unreachable; run the same command again", 4)
+            remote = resolve(UPSTREAM)
+            if not (remote and is_ancestor(new, remote)):
+                if pushed.returncode == 124:
+                    raise Failure("push timed out, outcome unknown; run the same command again", 4)
+                refused += remote == head
+                if refused == REFUSALS:
+                    raise Failure(f"not saved: {pushed.stderr.strip()}", 4)
+                time.sleep(0.2 * refused + 0.05 * attempt)
+                continue
+        else:
+            git("update-ref", UPSTREAM, new)
+        try:
+            fast_forward()
+        except Failure as failure:
+            print(f"saved on origin, local copy not updated: {failure}", file=sys.stderr)
+        return True
+    raise Failure("not saved: origin kept changing", 4)
+
+
+def check_base(path: str, current: str, base: str | None) -> None:
+    if base is None:
+        raise Failure(f"{path} exists; read it, then pass --base <version>", 3)
+    if not blob_id(current).startswith(base) or len(base) < 7:
+        raise Failure(f"{path} changed; read it again and redo the edit", 3)
+
+
+def undated(content: str) -> str:
+    return re.sub(r"^date: .*\n", "", content, count=1, flags=re.MULTILINE)
+
+
+def save(args: argparse.Namespace) -> None:
+    body = args.body.strip()
+    if body.partition("\n")[0] == f"# {args.title}":
+        body = body.partition("\n")[2].strip()
+    if not body:
+        raise Failure("the fact is empty; pass its text on stdin")
+    for name in ("title", "summary"):
+        if not getattr(args, name).strip() or "\n" in getattr(args, name):
+            raise Failure(f"--{name} must be one non-empty line")
+    content = (
+        f"---\ntype: {args.type}\ndate: {datetime.date.today()}\n"
+        f"summary: {args.summary}\n---\n\n# {args.title}\n\n{body}\n"
+    )
+    if SECRET.search(content):
+        raise Failure("this looks like it holds a credential; not saved")
+
+    def plan(head: str | None) -> Changes:
+        current = show(head, args.path)
+        if current is not None and undated(current) == undated(content):
+            return {}
+        if current is not None:
+            check_base(args.path, current, args.base)
+        elif args.base:
+            raise Failure(f"{args.path} was removed; not recreating it", 3)
+        return {args.path: content}
+
+    saved = publish(plan, f"memory: save {args.path}")
+    print("saved" if saved else "unchanged", args.path)
+
+
+def remove(args: argparse.Namespace) -> None:
+    def plan(head: str | None) -> Changes:
+        current = show(head, args.path)
+        if current is None:
+            return {}
+        check_base(args.path, current, args.base)
+        return {args.path: None}
+
+    removed = publish(plan, f"memory: remove {args.path}")
+    print("removed" if removed else "unchanged", args.path)
+
+
+def read(args: argparse.Namespace) -> None:
+    content = show(resolve("HEAD"), args.path)
+    if content is None:
+        raise Failure(f"no such fact: {args.path}")
+    print(f"version: {blob_id(content)}", file=sys.stderr)
+    sys.stdout.write(content)
+
+
+def same_origin(url: str) -> bool:
+    """Compare with the configured URL, before any insteadOf rewriting."""
+    origin = git("config", "remote.origin.url").stdout.strip()
+    local = Path(url).expanduser()
+    return origin == url or (local.exists() and Path(origin).resolve() == local.resolve())
+
+
+def install(url: str | None) -> None:
+    fresh = not ROOT.exists() or (ROOT.is_dir() and not any(ROOT.iterdir()))
+    if fresh:
+        if not url:
+            raise Failure(f"{ROOT} is missing; give the URL of your memory repo")
+        ROOT.mkdir(mode=0o700, parents=True, exist_ok=True)
+        ROOT.chmod(0o700)
+        if subprocess.run(["git", "clone", "-q", "--", url, str(ROOT)]).returncode:
+            raise Failure("clone failed", 4)
+    with locked():
+        if url and not fresh and not same_origin(url):
+            raise Failure(f"{ROOT} already tracks another repo")
+        if resolve("HEAD") is None:
+            git("symbolic-ref", "HEAD", f"refs/heads/{BRANCH}")
+        sync()
+
+
+def fact_path(value: str) -> str:
+    if not FACT.fullmatch(value):
+        raise argparse.ArgumentTypeError("use global/<topic>.md or projects/<name>/<topic>.md")
+    return value
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(prog="agent-memory", description=__doc__.splitlines()[0])
+    commands = parser.add_subparsers(dest="command", required=True)
+    setup = commands.add_parser("install", help="clone the memory repo, or update it")
+    setup.add_argument("url", nargs="?")
+    commands.add_parser("sync", help="fetch other machines' facts")
+    for name, text in (("read", "print a fact and its version"), ("remove", "delete a fact")):
+        commands.add_parser(name, help=text).add_argument("path", type=fact_path)
+    commands.choices["remove"].add_argument("--base", required=True)
+    write = commands.add_parser("save", help="write one fact, its text on stdin")
+    write.add_argument("path", type=fact_path)
+    write.add_argument("--type", required=True, choices=TYPES)
+    write.add_argument("--title", required=True)
+    write.add_argument("--summary", required=True)
+    write.add_argument("--base", help="version from 'read', when the fact exists")
+    return parser.parse_args()
+
+
+def main() -> int:
+    args = parse_args()
+    try:
+        if args.command == "install":
+            install(args.url)
+            return 0
+        if args.command == "save":
+            try:
+                args.body = sys.stdin.read()  # before the lock: the writer may be slow
+            except UnicodeError:
+                print("agent-memory: the text on stdin is not UTF-8", file=sys.stderr)
+                return 1
+        with locked():
+            if args.command == "sync":
+                sync()
+            else:
+                {"read": read, "save": save, "remove": remove}[args.command](args)
+    except Failure as failure:
+        print(f"agent-memory: {failure}", file=sys.stderr)
+        return failure.code
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

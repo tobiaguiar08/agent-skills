@@ -1,5 +1,6 @@
 #!/bin/sh
-# Link this repo's skills, agents and commands into each agent's config.
+# Link this repo's skills, agents and commands into each agent's config,
+# and its command line tools into ~/.local/bin.
 # Usage: install.sh [--uninstall]
 # Idempotent. Symlinks only: edits in the repo are live in the agent.
 # Never replaces a file or directory it did not create: reports a
@@ -109,6 +110,8 @@ agents() {
 		return 0
 	fi
 	install_kind skills "$base/skills"
+	# Commands for any agent or person, e.g. agent-memory.
+	install_kind bin "$HOME/.local/bin"
 }
 
 claude
