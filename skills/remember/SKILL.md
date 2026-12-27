@@ -5,15 +5,13 @@ description: Save one fact to the shared memory repo in ~/agent-memory, so later
 
 # Remember one fact
 
-The memory is a private git repo in `~/agent-memory`:
-
-- `MEMORY.md`: the index, one line per fact, under 200 lines.
-- `global/<topic>.md`: facts that hold everywhere.
-- `projects/<project>/<topic>.md`: facts about one project. `<project>`
-  is the name of its repo folder.
+The memory is a private git repo of Markdown facts in `~/agent-memory`,
+shared by every agent and machine. Change it only with `agent-memory`:
+never edit, commit or push there yourself, so that parallel writers
+cannot overwrite each other.
 
 If `~/agent-memory` is missing, tell the user and continue the task
-without saving. Never create it.
+without saving. Do not run `agent-memory install` unless they ask.
 
 ## Never store
 
@@ -24,42 +22,40 @@ details.
 
 ## Steps
 
-Stop at the first failing command, show its output, and tell the user.
-Do not retry, merge, rebase or force.
+1. `agent-memory sync`
+2. Look for the fact already there: read `~/agent-memory/MEMORY.md`, then
+   `grep -rniF '<key word>' ~/agent-memory --include='*.md'`.
+3. To change an existing fact, `agent-memory read <path>` prints it and,
+   on stderr, its version. Keep what is still true.
+4. Save the text (without frontmatter or title) on stdin:
 
-1. `git -C ~/agent-memory status --short` must print nothing. If it does
-   not, an earlier save is unfinished: report it and stop.
-2. `git -C ~/agent-memory pull --ff-only`
-3. Look for the fact already there: read `MEMORY.md`, then
-   `grep -rniF '<key word>' ~/agent-memory --include='*.md'` with a few
-   key words.
-4. Update the file that covers it, or write a new one. One fact per
-   file, lowercase hyphenated name.
-5. Add or correct its line in `MEMORY.md`. If the index would reach 200
-   lines, stop and ask the user what to drop or merge.
-6. `git -C ~/agent-memory add <the file> MEMORY.md`, then commit with
-   the subject `memory: <what the fact is about>`.
-7. `git -C ~/agent-memory push`
-
-Then tell the user in one line what was saved and where.
-
-## File format
-
-```markdown
----
-type: feedback
-date: 2026-01-31
----
-
-# Short title
-
+```sh
+agent-memory save global/short-title.md --type feedback \
+    --title 'Short title' --summary 'the fact in a few words' <<'EOF'
 The fact, in plain Markdown.
 
 Why: the reason, when the user gave one.
 How to apply: what to do differently.
+EOF
 ```
 
-`type` is one of:
+   Add `--base <version>` when the fact exists. To delete one:
+   `agent-memory remove <path> --base <version>`.
+5. Tell the user in one line what was saved and where.
+
+## Exit codes
+
+- 0: saved and pushed, or unchanged.
+- 3: someone else changed the fact. Read it again, merge your change into
+  the new text, save with the new version.
+- 1, 2 or 4: show the message to the user and stop. Do not work around
+  it with git.
+
+## Paths and types
+
+`global/<topic>.md` holds everywhere. `projects/<project>/<topic>.md` is
+about one project, named after its repo folder. Lowercase, hyphenated,
+one fact per file.
 
 - `user`: who the user is and what they prefer.
 - `feedback`: how the agent should work, from a correction or a
@@ -67,11 +63,4 @@ How to apply: what to do differently.
 - `project`: ongoing work, goals or limits the repo does not record.
 - `reference`: where something is found.
 
-`date` is today. `Why` and `How to apply` belong to `feedback` and
-`project`. Link another fact with an ordinary relative Markdown link.
-
-## Index line
-
-```markdown
-- [Short title](global/short-title.md): the fact in a few words
-```
+The tool writes the date and regenerates `MEMORY.md`.
