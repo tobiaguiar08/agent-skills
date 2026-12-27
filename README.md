@@ -19,6 +19,8 @@ them.
 
 Install agent-context first, then:
 
+    git clone https://github.com/tobiaguiar08/agent-skills ~/projects/agent-skills
+    cd ~/projects/agent-skills
     ./install.sh
 
 The installer links each item into the agent's config directory. It
@@ -36,10 +38,13 @@ removes only the links that point into this repo.
 | Agent | Installed |
 |---|---|
 | Claude Code | skills, agents, commands into `~/.claude/` |
+| Cline (shared location) | skills into `~/.agents/skills/` |
 | Codex, Gemini CLI, OpenCode | not supported yet |
 
-An adapter is added only once its skills directory is confirmed in that
-agent's documentation.
+An adapter is added only once its skills directory is confirmed for that
+agent. Some skills assume Claude Code: `chat-history` searches its
+sessions only, and `plan-implement-review` and `upstream-pr-revision`
+expect subagents.
 
 ## Dependencies
 

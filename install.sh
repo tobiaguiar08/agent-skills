@@ -100,7 +100,19 @@ claude() {
 	fi
 }
 
+# Shared location read by Cline: skills only.
+agents() {
+	base=$HOME/.agents
+	if [ ! -d "$base" ] && [ ! -d "$HOME/.claude" ] &&
+		[ ! -d "$HOME/.cline" ]; then
+		echo "skip    agents ($base not found)"
+		return 0
+	fi
+	install_kind skills "$base/skills"
+}
+
 claude
+agents
 
 if [ "$conflicts" -gt 0 ]; then
 	echo "$conflicts conflict(s): move those paths away and re-run" >&2
