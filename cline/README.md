@@ -29,8 +29,10 @@ Quit Cline, then run:
 
     ./google-mcp.py /path/to/client_secret.json
 
-Run `cline mcp`, choose "Authorize OAuth", and authorize each `google-*`
-server.
+**The servers do not work yet.** Cline 3.0.77 cannot sign in to them:
+Google accepts the connection and tool listing without credentials, so
+"Authorize OAuth" reports "already authorized" and stores no token. Every
+tool call then fails with HTTP 401.
 
 The servers use Google's `/mcp/v1self` endpoints, because Cline does not
 support the confirmation prompts `/mcp/v1` needs. Google offers a smaller
