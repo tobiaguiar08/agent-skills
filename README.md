@@ -70,6 +70,10 @@ files the index leaves out, and a `MEMORY.md` that differs from the
 index rebuilt from the facts. Findings print one per line and the exit
 code stays 0; run `sync` first when freshness matters.
 
+When the lint finds something, `brief` ends with one line,
+`memory lint: N findings, run agent-memory lint`. It prints nothing when
+the facts are clean, and gives up quietly when time is short.
+
 Parallel updates cannot overwrite each other: one command at a time per
 clone, a change to an existing fact must name the version it read, a
 change is built on the origin's head and pushed before the local copy

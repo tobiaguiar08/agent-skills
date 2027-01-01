@@ -821,3 +821,33 @@ def test_lint_reads_the_date_of_a_format_1_project_fact(run: Run, tmp_path: Path
     run("sync")
     out = run("lint", AGENT_MEMORY_TODAY="2027-02-01").stdout
     assert "global/old.md: state not updated for 62 days" in out
+
+
+def test_brief_says_nothing_about_lint_when_clean(run: Run) -> None:
+    run(*save("global/one.md"))
+    assert "memory lint" not in run("brief").stdout
+
+
+def test_brief_counts_lint_findings(run: Run) -> None:
+    run(*save("global/one.md"), stdin="see [x](gone.md)")
+    lines = run("brief").stdout.splitlines()
+    assert lines[-1] == "memory lint: 1 finding, run agent-memory lint"
+
+
+def test_brief_lint_line_counts_toward_max_chars(run: Run) -> None:
+    run(*save("global/one.md"), stdin="see [x](gone.md)")
+    limit = len(run("brief").stdout) - 20
+    assert len(run("brief", "--max-chars", str(limit)).stdout) <= limit
+
+
+def test_brief_keeps_the_index_when_lint_fails(run: Run) -> None:
+    run(*save("global/one.md"), stdin="see [x](gone.md)")
+    result = run("brief", AGENT_MEMORY_TODAY="garbage")
+    assert result.returncode == 0
+    assert "(global/one.md)" in result.stdout
+    assert "memory lint" not in result.stdout
+    assert "brief failed" not in result.stdout
+
+
+def test_lint_notice_is_skipped_when_no_time_is_left() -> None:
+    assert load_tool().lint_notice(0.5) == []

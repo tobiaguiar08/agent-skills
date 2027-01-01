@@ -508,6 +508,29 @@ def reason_for(failure: Exception, deadline: float) -> str:
     return " ".join(str(failure).split())[:200]
 
 
+def lint_notice(seconds: float) -> list[str]:
+    """One line when lint has findings; none when clean or when it cannot tell.
+
+    The index matters more than the count, so this gives up quietly: under a
+    second left, on any error, or when a git call runs out of the time left.
+    A timeout ends the whole pass, so the overshoot is at most one call.
+    """
+    global TIMEOUT
+    if seconds < 1:
+        return []
+    saved, TIMEOUT = TIMEOUT, min(TIMEOUT, seconds)
+    try:
+        snap = read_snapshot(STALE_DAYS)
+        count = sum(len(check(snap)) for check in CHECKS)
+    except Exception:  # noqa: BLE001 - a lint bug must not cost the session its index
+        return []
+    finally:
+        TIMEOUT = saved
+    if not count:
+        return []
+    return [f"memory lint: {count} finding{'s' if count != 1 else ''}, run agent-memory lint"]
+
+
 def brief(args: argparse.Namespace) -> None:
     """Print the memory index, synchronised when origin answers in time.
 
@@ -546,8 +569,10 @@ def brief(args: argparse.Namespace) -> None:
         if index is None:
             head.append("agent-memory brief: no index yet.")
         else:
-            used = sum(len(line) + 1 for line in head) + 1  # newlines, and print()'s
+            notice = lint_notice(left())
+            used = sum(len(line) + 1 for line in [*head, *notice]) + 1  # newlines, and print()'s
             head.append(cut(index, args.max_chars - used, f"{ROOT / INDEX}"))
+            head.extend(notice)
     except Exception as failure:  # noqa: BLE001 - a hook must not fail a session
         head.append(f"WARNING: brief failed ({' '.join(str(failure).split())[:200]})")
     print("\n".join(head[1:]))
