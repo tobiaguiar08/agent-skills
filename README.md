@@ -74,6 +74,12 @@ When the lint finds something, `brief` ends with one line,
 `memory lint: N findings, run agent-memory lint`. It prints nothing when
 the facts are clean, and gives up quietly when time is short.
 
+A fact records when it was created and last updated, its kind (`rule` or
+`state`), an optional `expires` date, and the host and agent of the last
+save. Update agent-skills on every machine before the first save in the
+new format: an older tool rewrites the frontmatter and drops the keys it
+does not know, and this one refuses to touch a format it does not know.
+
 Parallel updates cannot overwrite each other: one command at a time per
 clone, a change to an existing fact must name the version it read, a
 change is built on the origin's head and pushed before the local copy

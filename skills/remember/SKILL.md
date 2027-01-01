@@ -41,6 +41,12 @@ EOF
 
    Add `--base <version>` when the fact exists. To delete one:
    `agent-memory remove <path> --base <version>`.
+
+   Choose the kind with `--kind rule|state`. A rule holds until someone
+   changes it. A state is a snapshot that goes stale. Without the flag, a
+   `project` fact is state and every other type is a rule. Pass
+   `--expires YYYY-MM-DD` when the fact has a natural end: a trial, a
+   pending question, a parked thread. `--expires none` clears it.
 5. Tell the user in one line what was saved and where.
 
 ## Exit codes
@@ -63,4 +69,9 @@ one fact per file.
 - `project`: ongoing work, goals or limits the repo does not record.
 - `reference`: where something is found.
 
-The tool writes the date and regenerates `MEMORY.md`.
+The tool writes the dates, the host and the agent, and regenerates
+`MEMORY.md`, with rules first and state below them.
+
+Status that changes several times a day belongs in the project's
+`.local/HANDOFF.md`. Memory keeps the pointer and the conclusion. Cost:
+`HANDOFF.md` is not synced between machines.
