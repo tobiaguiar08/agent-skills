@@ -57,6 +57,13 @@ a new machine, after `./install.sh`:
 It clones to `~/agent-memory` (`AGENT_MEMORY_DIR` overrides). `sync`,
 `read`, `save` and `remove` do the rest; see `agent-memory -h`.
 
+`agent-memory brief` is the command for a session start. It syncs inside
+a deadline (`--deadline`, 10 s), then prints the index from the local
+copy, cut at whole lines to `--max-chars` (9000). Its first line starts
+with `agent-memory brief:`. It always exits 0: when origin does not
+answer, a `WARNING: not synchronised` line says why, on stdout, where
+the model reads it.
+
 Parallel updates cannot overwrite each other: one command at a time per
 clone, a change to an existing fact must name the version it read, a
 change is built on the origin's head and pushed before the local copy

@@ -1,9 +1,13 @@
 """agent-memory against real git: a bare origin and one or two clones."""
 
+import importlib.machinery
+import importlib.util
 import os
 import shutil
 import socket
 import subprocess
+import sys
+import time
 from collections.abc import Callable
 from pathlib import Path
 
@@ -57,12 +61,12 @@ def version(run: Run, path: str) -> str:
     return run("read", path).stderr.split()[-1]
 
 
-def shim(tmp_path: Path, env: dict[str, str], on_push: str) -> str:
-    """A git that runs `on_push` for push and is the real git otherwise."""
+def shim(tmp_path: Path, env: dict[str, str], on_push: str, command: str = "push") -> str:
+    """A git that runs `on_push` for one subcommand and is the real git otherwise."""
     directory = tmp_path / "shim"
-    directory.mkdir()
+    directory.mkdir(exist_ok=True)
     script = directory / "git"
-    script.write_text(f'#!/bin/sh\ncase "$3" in push) {on_push} ;; esac\nexec {GIT} "$@"\n')
+    script.write_text(f'#!/bin/sh\ncase "$3" in {command}) {on_push} ;; esac\nexec {GIT} "$@"\n')
     script.chmod(0o755)
     return f"{directory}:{env['PATH']}"
 
@@ -403,3 +407,157 @@ def test_format_1_fact_saved_by_another_agent_is_unchanged(run: Run, tmp_path: P
     args = ("save", "global/old.md", "--type", "user", "--title", "Old", "--summary", "old")
     result = run(*args, AGENT_MEMORY_AGENT="other")
     assert result.stdout.startswith("unchanged")
+
+
+def test_brief_prints_a_fact_the_other_clone_saved(run: Run) -> None:
+    run(*save("global/one.md"), clone="b")
+    result = run("brief")
+    assert result.returncode == 0
+    assert result.stdout.startswith("agent-memory brief: facts are files under")
+    assert "(global/one.md)" in result.stdout
+    assert "WARNING" not in result.stdout
+
+
+def test_brief_with_origin_gone_warns_and_keeps_the_local_index(run: Run, tmp_path: Path) -> None:
+    run(*save("global/one.md"))
+    (tmp_path / "origin").rename(tmp_path / "gone")
+    result = run("brief")
+    assert result.returncode == 0
+    assert "WARNING: not synchronised" in result.stdout
+    assert "(global/one.md)" in result.stdout
+
+
+def test_brief_cut_says_what_it_left_out(run: Run) -> None:
+    for name in "abcdef":
+        run(*save(f"global/{name}.md"))
+    limit = len(run("brief").stdout) - 60
+    result = run("brief", "--max-chars", str(limit))
+    assert len(result.stdout) <= limit
+    assert "more facts not shown" in result.stdout.splitlines()[-1]
+
+
+def test_brief_cut_drops_state_before_rules(run: Run) -> None:
+    run(*save("global/rule.md", "--kind", "rule"))
+    for name in "xyz":
+        run(*save(f"global/{name}.md", "--kind", "state"))
+    full = run("brief").stdout
+    result = run("brief", "--max-chars", str(len(full) - 100))
+    assert len(result.stdout) <= len(full) - 100
+    assert "(global/rule.md)" in result.stdout
+    assert "(global/z.md)" not in result.stdout
+
+
+def test_brief_does_not_create_a_missing_clone(run: Run, tmp_path: Path) -> None:
+    result = run("brief", clone="c")
+    assert result.returncode == 0
+    assert "is missing" in result.stdout
+    assert not (tmp_path / "c").exists()
+
+
+def test_brief_with_a_hung_fetch_returns_at_the_deadline(
+    run: Run, env: dict[str, str], tmp_path: Path
+) -> None:
+    run(*save("global/one.md"))
+    path = shim(tmp_path, env, "exec sleep 20", command="fetch")
+    started = time.monotonic()
+    result = run("brief", "--deadline", "1", PATH=path)
+    assert time.monotonic() - started < 3
+    assert "origin did not answer in 1 s" in result.stdout
+    assert "(global/one.md)" in result.stdout
+
+
+def test_brief_with_a_dirty_clone_warns_with_the_reason(run: Run, tmp_path: Path) -> None:
+    run(*save("global/one.md"))
+    (tmp_path / "a" / "stray.txt").write_text("x")
+    result = run("brief")
+    assert result.returncode == 0
+    assert "uncommitted changes" in result.stdout
+
+
+def test_brief_of_an_empty_memory_is_not_an_error(run: Run) -> None:
+    result = run("brief")
+    assert result.returncode == 0
+    assert "no index yet" in result.stdout
+
+
+def test_brief_waits_no_longer_than_the_deadline_for_the_lock(
+    run: Run, env: dict[str, str], tmp_path: Path
+) -> None:
+    run(*save("global/one.md"))
+    path = shim(tmp_path, env, "exec sleep 4", command="fetch")
+    holder = subprocess.Popen(
+        [TOOL, "sync"], env={**env, "AGENT_MEMORY_DIR": str(tmp_path / "a"), "PATH": path}
+    )
+    time.sleep(0.5)
+    started = time.monotonic()
+    result = run("brief", "--deadline", "1")
+    assert time.monotonic() - started < 3
+    assert "another agent-memory command" in result.stdout
+    holder.wait()
+
+
+def load_tool():
+    loader = importlib.machinery.SourceFileLoader("agent_memory", str(TOOL))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader("agent_memory", loader))
+    loader.exec_module(module)
+    return module
+
+
+INDEX = "# Memory index\n\n## Rules\n- [A](global/a.md): one\n- [B](global/b.md): two\n\n## State (x)\n- [C](global/c.md): three\n"
+
+
+def test_cut_returns_a_short_index_whole() -> None:
+    assert load_tool().cut(INDEX, 1000, "T") == INDEX.rstrip("\n")
+
+
+@pytest.mark.parametrize("limit", [0, 5, 30, 60, 90, 120])
+def test_cut_never_exceeds_the_limit(limit: int) -> None:
+    assert len(load_tool().cut(INDEX, limit, "T")) <= limit
+
+
+def test_cut_drops_the_heading_of_an_emptied_section() -> None:
+    text = load_tool().cut(INDEX, 100, "T")
+    assert "## State" not in text
+    assert text.endswith("T")
+
+
+def test_cut_of_one_fact_is_singular() -> None:
+    assert "1 more fact not shown" in load_tool().cut(INDEX, 110, "T")
+
+
+def test_cut_of_an_index_without_facts_is_bounded() -> None:
+    assert len(load_tool().cut("# Memory index\n" + "x" * 500, 50, "T")) <= 50
+
+
+def test_brief_without_git_still_prints_line_one(run: Run, env: dict[str, str], tmp_path: Path) -> None:
+    run(*save("global/one.md"))
+    result = subprocess.run(
+        [sys.executable, TOOL, "brief"],
+        capture_output=True,
+        text=True,
+        env={**env, "PATH": "/nonexistent", "AGENT_MEMORY_DIR": str(tmp_path / "a")},
+    )
+    assert result.returncode == 0
+    assert result.stdout.startswith("agent-memory brief: facts are files under")
+    assert "WARNING" in result.stdout
+
+
+def test_brief_ssh_timeout_text_is_not_taken_for_a_hung_fetch(
+    run: Run, env: dict[str, str], tmp_path: Path
+) -> None:
+    run(*save("global/one.md"))
+    path = shim(tmp_path, env, "echo 'ssh: Connection timed out' >&2; exit 128", command="fetch")
+    result = run("brief", PATH=path)
+    assert "origin did not answer" not in result.stdout
+    assert "Connection timed out" in result.stdout
+
+
+def test_fetch_that_started_a_child_is_killed_with_it(
+    run: Run, env: dict[str, str], tmp_path: Path
+) -> None:
+    run(*save("global/one.md"))
+    path = shim(tmp_path, env, "sleep 20 & wait", command="fetch")
+    started = time.monotonic()
+    result = run("brief", "--deadline", "1", PATH=path)
+    assert time.monotonic() - started < 4
+    assert "origin did not answer" in result.stdout
