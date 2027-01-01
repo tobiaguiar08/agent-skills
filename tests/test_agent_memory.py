@@ -2,6 +2,7 @@
 
 import os
 import shutil
+import socket
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
@@ -367,3 +368,38 @@ def test_fact_without_kind_is_indexed_by_its_type(run: Run, tmp_path: Path) -> N
     push_fact(tmp_path, "global/odd.md", text)
     run(*save("global/new.md"))
     assert "## State" in stored(tmp_path, "MEMORY.md")
+
+
+def test_save_records_host_and_agent(run: Run, tmp_path: Path) -> None:
+    run(*save("global/one.md"))
+    assert f"host: {socket.gethostname()}\nagent: unknown\n" in stored(tmp_path)
+
+
+def test_agent_comes_from_the_override(run: Run, tmp_path: Path) -> None:
+    run(*save("global/one.md"), AGENT_MEMORY_AGENT="x")
+    assert "agent: x\n" in stored(tmp_path)
+
+
+def test_agent_comes_from_the_harness_variables(run: Run, tmp_path: Path) -> None:
+    run(*save("global/one.md"), CLINE_FOO="1")
+    assert "agent: cline\n" in stored(tmp_path)
+
+
+def test_same_text_from_another_agent_is_unchanged(run: Run) -> None:
+    run(*save("global/one.md"), AGENT_MEMORY_AGENT="x")
+    again = run(*save("global/one.md"), AGENT_MEMORY_AGENT="y")
+    assert again.stdout.startswith("unchanged")
+
+
+def test_agent_with_a_newline_is_not_written(run: Run, tmp_path: Path) -> None:
+    run(*save("global/one.md"), AGENT_MEMORY_AGENT="x\nsummary: evil")
+    text = stored(tmp_path)
+    assert "evil" not in text
+    assert "agent: unknown\n" in text
+
+
+def test_format_1_fact_saved_by_another_agent_is_unchanged(run: Run, tmp_path: Path) -> None:
+    push_fact(tmp_path, "global/old.md", FORMAT_1.format(type="user"))
+    args = ("save", "global/old.md", "--type", "user", "--title", "Old", "--summary", "old")
+    result = run(*args, AGENT_MEMORY_AGENT="other")
+    assert result.stdout.startswith("unchanged")

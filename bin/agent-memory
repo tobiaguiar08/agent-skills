@@ -15,6 +15,7 @@ import datetime
 import fcntl
 import os
 import re
+import socket
 import subprocess
 import sys
 import tempfile
@@ -141,8 +142,8 @@ FORMAT = 2
 SECTIONS = {"rule": "## Rules", "state": "## State (dated, check before relying on it)"}
 KINDS = tuple(SECTIONS)
 # Frontmatter keys in the order they are written.
-KEYS = ("format", "type", "kind", "created", "updated", "expires", "summary")
-IGNORED_FOR_EQUALITY = ("format", "updated", "date")  # a later save alone is not a change
+KEYS = ("format", "type", "kind", "created", "updated", "host", "agent", "expires", "summary")
+IGNORED_FOR_EQUALITY = ("format", "updated", "date", "host", "agent")  # the last save alone is not a change
 FRONTMATTER = re.compile(r"\A---\n((?:[^\n]*\n)*?)---\n")
 
 
@@ -168,6 +169,29 @@ def render(fields: dict[str, str], title: str, body: str) -> str:
     """Write a new fact. Keys outside KEYS are not written; values must be one line."""
     lines = [f"{key}: {fields[key]}" for key in KEYS if key in fields]
     return "---\n" + "\n".join(lines) + f"\n---\n\n# {title}\n\n{body}\n"
+
+
+# A label lands in the frontmatter of a shared repo: one short token, no newline.
+LABEL = re.compile(r"[A-Za-z0-9._-]{1,64}")
+# Environment-variable prefix of a harness -> its name. A new harness is one row.
+# The first row that matches wins when several harnesses left variables behind.
+AGENTS = {"CLAUDE_CODE": "claude-code", "CLAUDECODE": "claude-code", "CLINE_": "cline"}
+
+
+def agent_name() -> str:
+    """Which agent runs this save. A debugging hint, not an access control."""
+    named = os.environ.get("AGENT_MEMORY_AGENT")
+    if named:
+        return named if LABEL.fullmatch(named) else "unknown"
+    for prefix, name in AGENTS.items():
+        if any(variable.startswith(prefix) for variable in os.environ):
+            return name
+    return "unknown"
+
+
+def host_name() -> str:
+    name = socket.gethostname()
+    return name if LABEL.fullmatch(name) else "unknown"
 
 
 def today() -> str:
@@ -218,7 +242,7 @@ def fields_of(path: str, content: str) -> dict[str, str]:
 
 
 def same_fact(path: str, old: str, new: str) -> bool:
-    """Equal in everything but the format and the date of the last save."""
+    """Equal in everything but the format, and the date, host and agent of the last save."""
     def essence(content: str) -> tuple[dict[str, str], str, str]:
         fields = fields_of(path, content)
         kept = {key: value for key, value in fields.items() if key not in IGNORED_FOR_EQUALITY}
@@ -349,6 +373,8 @@ def save(args: argparse.Namespace) -> None:
             "kind": args.kind or stored.get("kind") or default_kind(args.type),
             "created": stored.get("created") or stamp,
             "updated": stamp,
+            "host": host_name(),
+            "agent": agent_name(),
             "summary": args.summary,
         }
         expires = stored.get("expires") if args.expires is None else args.expires
