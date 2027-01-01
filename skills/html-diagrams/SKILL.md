@@ -30,8 +30,40 @@ file, draws the first three from JSON data. Copy the style, the script
 and the figure you need into the page, then change the data and the list
 of steps.
 
-A figure that cannot be drawn shows "Diagram error" in the page. Render
-the page and look before you call it done.
+A figure that cannot be drawn shows "Diagram error" in the page. Before
+you call it done, take screenshots in light, dark and at a narrow width,
+and look at each one. If the page has steps, take one in the middle of
+them, with the transition off so that it does not catch a fade. For a
+page that others will read, give the images to the `ui-ux-reviewer` agent.
+
+## Block diagrams
+
+Place each box yourself. The template routes the arrows, with right
+angles between facing sides, and puts each label on its arrow.
+
+| Field | Meaning |
+|---|---|
+| `box` | `[x, y, width, height]` of a node or group, inside `size` |
+| `note` | one or more smaller lines below the title |
+| `shape: "decision"` | diamond, for a question with labelled exits |
+| `tag` | short word on the corner, such as "new" or "ours" |
+| `from`, `to` | `id`, `id.side` or `id.side@fraction`, such as `cpu.bottom@0.25` |
+| `bend` | where an arrow turns, if the middle of the gap is taken |
+
+- Sketch columns first, then give peers the same size and the same top
+  or left edge. Leave 80 or more between columns for the labels.
+- Put each box next to the one it talks to, so that most arrows are
+  straight. Draw a shared bus or store as one tall box in the middle.
+- Give a color one meaning on the whole page and explain it once in a
+  key. Use `mark` for the part the page is about, and repeat the
+  meaning in a `tag`, for readers who do not see the color.
+- Two arrows between the same boxes, such as question and answer, need
+  different fractions.
+- Name a box in one to three words. Say what it does in the `note`.
+
+A box outside the drawing, an arrow through a box, or a label that does
+not fit or covers something else is a "Diagram error". Move the boxes
+or the `bend`; do not shorten the text until it says nothing.
 
 ## Rules
 

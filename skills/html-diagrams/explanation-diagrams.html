@@ -9,17 +9,27 @@
 --bg:light-dark(#fff,#0d0e18);--ink:light-dark(#14110f,#ecebf2);--muted:light-dark(#565463,#a9a8ba);
 --line:light-dark(#8b8998,#77798f);--soft:light-dark(#f1f1f6,#191b2b);--accent:light-dark(#1d2bd8,#9aa5ff);
 --one:light-dark(#cdd3ff,#2b3691);--two:light-dark(#cfe9dc,#1f5a44);--sys:light-dark(#e3e2ea,#34364a);
+--mark:light-dark(#ffe3bd,#5c3f12);--mark-line:light-dark(#a86400,#e0a040);--sheet:light-dark(#fbfbfd,#12141f);--grid:light-dark(#ededf3,#1b1e2d);
 --bad:light-dark(#b3201b,#ff9b92);--bad-bg:light-dark(#fbdcd8,#5b2320)}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--ink);font:1.03rem/1.6 system-ui,sans-serif}
 main{max-width:66rem;margin:0 auto;padding:2.5rem 1.25rem 4rem}
-p,li{max-width:68ch}h2{margin-top:3rem}figure{margin:1.5rem 0}
-.scroll{overflow-x:auto}.scroll svg{display:block;width:100%;min-width:760px;height:auto}
+p,li{max-width:68ch}h2{margin-top:3rem}figure{margin:1.5rem 0}figcaption{margin-top:.6rem;color:var(--muted)}
+.scroll{overflow-x:auto;border:1px solid var(--grid);border-radius:6px;padding:12px;background-color:var(--sheet);
+background-image:linear-gradient(var(--grid) 1px,transparent 1px),linear-gradient(90deg,var(--grid) 1px,transparent 1px);background-size:20px 20px}
+.scroll svg{display:block;width:100%;height:auto}.hint{margin:.5rem 0;color:var(--muted)}
 svg text{fill:var(--ink);font:13.5px system-ui,sans-serif}svg .muted{fill:var(--muted)}svg .bold{font-weight:650}
-.one{fill:var(--one)}.two{fill:var(--two)}.sys{fill:var(--sys)}.soft{fill:var(--soft)}
-.bad{fill:var(--bad-bg);stroke:var(--bad);stroke-width:1.8}.never{fill:none;stroke:var(--line);stroke-dasharray:5 4}
+.one,.two,.sys,.soft{stroke:var(--line);stroke-width:1.5}
+.one{fill:var(--one)}.two{fill:var(--two)}.sys{fill:var(--sys)}.soft{fill:var(--soft)}.mark{fill:var(--mark);stroke:var(--mark-line);stroke-width:1.5}
+.bad{fill:var(--bad-bg);stroke:var(--bad);stroke-width:1.8}.never{fill:none;stroke:var(--line);stroke-width:1.5;stroke-dasharray:5 4}
 .group{fill:none;stroke:var(--line);stroke-dasharray:2 4;stroke-width:1.5}.rule{stroke:var(--line)}
 .arrow{fill:none;stroke:var(--ink);stroke-width:1.5}.arrow.bad{stroke:var(--bad);stroke-width:2.2}.arrow.never{stroke:var(--muted)}
+.key{display:flex;flex-wrap:wrap;gap:.4rem 1.5rem;padding:0;list-style:none}.key li{padding:0}.key svg{width:1.8em;height:1.1em;margin-right:.5em;vertical-align:-.15em}
+.center,.node text,.edge text,.frame text{text-anchor:middle}svg .title{font-size:15px;font-weight:650}
+.shape{stroke:var(--line);stroke-width:1.5}.shape.bad{stroke:var(--bad)}.shape.mark{stroke:var(--mark-line)}
+.frame path,.frame rect{fill:none;stroke:var(--line);stroke-width:1.5}.chip{fill:var(--sheet)}
+.tag{fill:var(--mark-line)}svg .tag-text{fill:var(--bg);font-size:12px;font-weight:650}
+.head{fill:var(--ink)}.head.bad{fill:var(--bad)}.head.never{fill:var(--muted)}
 .part{transition:opacity .2s}.part.later{opacity:.13}
 .controls{display:flex;flex-wrap:wrap;gap:.6rem;align-items:center;margin:.8rem 0}
 button{font:inherit;min-height:44px;padding:.4rem 1rem;border:1px solid var(--ink);background:var(--bg);color:var(--ink)}
@@ -32,7 +42,16 @@ button:disabled{opacity:.4}ol.steps li{padding:.25rem .5rem}ol.steps li.now{back
 <body>
 <main>
 <h1>Explanation diagrams</h1>
-<p>Copy the style, the script and the figure you need. Change only the data and the list of steps. Kinds: <code>one</code>, <code>two</code> (actors), <code>sys</code> (shared or system part), <code>soft</code> (neutral), <code>bad</code> (where it goes wrong), <code>never</code> (does not happen).</p>
+<p>Copy the style, the script and the figure you need. Change only the data and the list of steps. Show each kind you use in a key, with its meaning on your page:</p>
+<ul class="key">
+<li><svg viewBox="0 0 30 18" aria-hidden="true"><rect x="1" y="1" width="28" height="16" rx="3" class="one"/></svg><code>one</code>: first actor</li>
+<li><svg viewBox="0 0 30 18" aria-hidden="true"><rect x="1" y="1" width="28" height="16" rx="3" class="two"/></svg><code>two</code>: second actor</li>
+<li><svg viewBox="0 0 30 18" aria-hidden="true"><rect x="1" y="1" width="28" height="16" rx="3" class="sys"/></svg><code>sys</code>: system part</li>
+<li><svg viewBox="0 0 30 18" aria-hidden="true"><rect x="1" y="1" width="28" height="16" rx="3" class="soft"/></svg><code>soft</code>: neutral</li>
+<li><svg viewBox="0 0 30 18" aria-hidden="true"><rect x="1" y="1" width="28" height="16" rx="3" class="mark"/></svg><code>mark</code>: the part to notice</li>
+<li><svg viewBox="0 0 30 18" aria-hidden="true"><rect x="1" y="1" width="28" height="16" rx="3" class="bad"/></svg><code>bad</code>: where it goes wrong</li>
+<li><svg viewBox="0 0 30 18" aria-hidden="true"><rect x="1" y="1" width="28" height="16" rx="3" class="never"/></svg><code>never</code>: does not happen</li>
+</ul>
 
 <h2>Timeline: who runs when, and what state is wrong</h2>
 <figure data-diagram="timeline">
@@ -80,19 +99,24 @@ button:disabled{opacity:.4}ol.steps li{padding:.25rem .5rem}ol.steps li.now{back
 <h2>Block diagram: what the parts are, and where the boundary is</h2>
 <figure data-diagram="blocks">
 <script type="application/json">
-{"label": "Samples go from the sensor through an interrupt handler and a queue to a thread.",
- "groups": [{"text": "Interrupt context", "from": [1, 0], "to": [1, 0]}, {"text": "Thread context", "from": [3, 0], "to": [3, 1]}],
+{"label": "The interrupt handler puts samples into a queue, or drops them when it is full. A thread takes them out.",
+ "size": [960, 320],
+ "groups": [
+  {"text": "Interrupt context", "box": [200, 20, 380, 280]},
+  {"text": "Thread context", "box": [790, 20, 160, 150]}],
  "nodes": [
-  {"id": "sensor", "text": "Sensor", "at": [0, 0], "kind": "soft"},
-  {"id": "isr", "text": "Handler", "at": [1, 0], "kind": "one"},
-  {"id": "queue", "text": "Queue, 8 slots", "at": [2, 0], "kind": "sys"},
-  {"id": "filter", "text": "Filter", "at": [3, 0], "kind": "two"},
-  {"id": "log", "text": "Log", "at": [3, 1], "kind": "two"}],
+  {"id": "sensor", "text": "Sensor", "note": "1 kHz", "box": [20, 90, 100, 60], "kind": "soft"},
+  {"id": "isr", "text": "Handler", "box": [215, 90, 110, 60], "kind": "one"},
+  {"id": "full", "text": "Queue full?", "box": [400, 65, 165, 110], "kind": "one", "shape": "decision"},
+  {"id": "drop", "text": "Drop it", "note": "count the loss", "box": [412, 225, 140, 60], "kind": "bad"},
+  {"id": "queue", "text": "Queue", "note": "8 slots", "box": [640, 90, 90, 60], "kind": "mark", "tag": "shared"},
+  {"id": "filter", "text": "Filter", "box": [810, 90, 120, 60], "kind": "two"}],
  "edges": [
-  {"from": "sensor", "to": "isr", "text": "SPI, 1 kHz"},
-  {"from": "isr", "to": "queue", "text": "put"},
-  {"from": "queue", "to": "filter", "text": "get"},
-  {"from": "filter", "to": "log", "text": "result"}]}
+  {"from": "sensor", "to": "isr", "text": "SPI"},
+  {"from": "isr", "to": "full", "text": "sample"},
+  {"from": "full", "to": "queue", "text": "no"},
+  {"from": "full", "to": "drop", "text": "yes", "kind": "bad"},
+  {"from": "queue", "to": "filter", "text": "get"}]}
 </script>
 <figcaption>Data crosses from interrupt to thread context only through the queue.</figcaption>
 </figure>
@@ -134,10 +158,78 @@ function indexOf(list, name) {
   return index;
 }
 
+// Geometry of block diagrams. A box is [x, y, width, height].
+const overlap = (a, b) => a[0] < b[0] + b[2] && a[0] + a[2] > b[0] && a[1] < b[1] + b[3] && a[1] + a[3] > b[1];
+const grow = ([x, y, width, height], by) => [x - by, y - by, width + 2 * by, height + 2 * by];
+const span = ([x1, y1], [x2, y2]) => grow([Math.min(x1, x2), Math.min(y1, y2), Math.abs(x1 - x2), Math.abs(y1 - y2)], 0.5);
+
+function drawNode(svg, {text, note = [], box: [x, y, width, height], kind, shape, tag}) {
+  const node = add(svg, 'g', {class: 'node'}), middle = x + width / 2, notes = [note].flat();
+  if (shape === 'decision') {
+    add(node, 'path', {d: `M${middle} ${y}L${x + width} ${y + height / 2}L${middle} ${y + height}L${x} ${y + height / 2}Z`, class: `shape ${kind}`});
+  } else {
+    add(node, 'rect', {x, y, width, height, rx: 8, class: `shape ${kind}`});
+  }
+  const room = shape === 'decision' ? width * 0.7 : width - 14, first = y + height / 2 + 5 - notes.length * 9;
+  if ((notes.length + 1) * 18 > height) throw new Error(`too many lines: "${text}"`);
+  label(node, text, middle, first, room, 'title');
+  notes.forEach((line, i) => label(node, line, middle, first + 18 * (i + 1), room));
+  if (tag) {
+    const chip = add(node, 'rect', {y: y - 9, height: 18, rx: 9, class: 'tag'}), word = add(node, 'text', {y: y + 4, class: 'tag-text'}, tag);
+    const wide = word.getComputedTextLength() + 14;
+    chip.setAttribute('x', x + width - wide - 6);
+    chip.setAttribute('width', wide);
+    word.setAttribute('x', x + width - wide / 2 - 6);
+  }
+}
+
+// Returns the corners of the arrow. "bend" moves the turn away from the middle.
+function route({from, to, bend}, resolve) {
+  const a = resolve(from), b = resolve(to), sides = ['left', 'right', 'top', 'bottom'];
+  const gaps = [a.box[0] - b.box[0] - b.box[2], b.box[0] - a.box[0] - a.box[2], a.box[1] - b.box[1] - b.box[3], b.box[1] - a.box[1] - a.box[3]];
+  const side = a.side || sides[gaps.indexOf(Math.max(...gaps))], facing = sides[sides.indexOf(side) ^ 1];
+  if (gaps[sides.indexOf(side)] < 20 || b.side && b.side !== facing) throw new Error(`${from} -> ${to}: needs facing sides and a gap of 20`);
+  const across = side === 'left' || side === 'right', axis = across ? 1 : 0;
+  const low = Math.max(a.box[axis], b.box[axis]), high = Math.min(a.box[axis] + a.box[axis + 2], b.box[axis] + b.box[axis + 2]);
+  const pin = end => end.fraction === undefined ? undefined : end.box[axis] + end.box[axis + 2] * end.fraction;
+  const along = (end, other) => {
+    const fixed = pin(other);
+    if (pin(end) !== undefined) return pin(end);
+    if (fixed !== undefined && fixed > low && fixed < high) return fixed;
+    return high - low > 16 ? (low + high) / 2 : end.box[axis] + end.box[axis + 2] / 2;
+  };
+  const edge = (end, where) => end.box[1 - axis] + (where === 'right' || where === 'bottom' ? end.box[3 - axis] : 0);
+  const start = edge(a, side), end = edge(b, facing), p = along(a, b), q = along(b, a), turn = bend ?? (start + end) / 2;
+  const points = Math.abs(p - q) < 0.5 ? [[start, p], [end, p]] : [[start, p], [turn, p], [turn, q], [end, q]];
+  return across ? points : points.map(([x, y]) => [y, x]);
+}
+
+// Returns the box of the label, or undefined without one.
+function drawEdge(svg, points, {text, kind = ''}) {
+  const edge = add(svg, 'g', {class: 'edge'}), last = points.length - 1;
+  const length = (a, b) => Math.hypot(b[0] - a[0], b[1] - a[1]);
+  const toward = (a, b, by) => [a[0] + (b[0] - a[0]) * by / length(a, b), a[1] + (b[1] - a[1]) * by / length(a, b)];
+  let path = `M${points[0]}`;
+  for (let i = 1; i < last; i++) {
+    const radius = Math.min(8, length(points[i - 1], points[i]) / 2, length(points[i], points[i + 1]) / 2);
+    path += `L${toward(points[i], points[i - 1], radius)}Q${points[i]} ${toward(points[i], points[i + 1], radius)}`;
+  }
+  const tip = points[last], back = toward(tip, points[last - 1], 9), wing = [(back[1] - tip[1]) / 2, (tip[0] - back[0]) / 2];
+  add(edge, 'path', {d: `${path}L${back}`, class: `arrow ${kind}`});
+  add(edge, 'path', {d: `M${tip}L${back[0] + wing[0]} ${back[1] + wing[1]}L${back[0] - wing[0]} ${back[1] - wing[1]}Z`, class: `head ${kind}`});
+  if (!text) return undefined;
+  const lengths = points.slice(1).map((p, i) => length(points[i], p)), longest = lengths.indexOf(Math.max(...lengths));
+  const [a, b] = [points[longest], points[longest + 1]], x = (a[0] + b[0]) / 2, y = (a[1] + b[1]) / 2 - (a[1] === b[1] ? 11 : 0);
+  const chip = add(edge, 'rect', {class: 'chip'}), word = add(edge, 'text', {x, y: y + 4.5}, text), width = word.getComputedTextLength() + 8;
+  const box = [x - width / 2, y - 9, width, 18];
+  ['x', 'y', 'width', 'height'].forEach((name, i) => chip.setAttribute(name, box[i]));
+  return box;
+}
+
 // Each renderer draws into svg and returns the height it used.
 const renderers = {
   timeline(svg, {tracks, events, states = []}) {
-    const step = (WIDTH - LEFT) / events.length, row = 56, top = 40;
+    const step = (WIDTH - LEFT) / events.length, row = 70, top = 40;
     const x = i => LEFT + i * step, y = i => top + indexOf(tracks, events[i].track) * row;
     const stateTop = top + tracks.length * row + 12;
     tracks.forEach((name, i) => label(svg, name, 0, top + i * row + 26, LEFT - 8, 'muted'));
@@ -152,7 +244,7 @@ const renderers = {
       box(part, event.text, event.kind, x(i), y(i), step - GAP, 42);
       if (i > 0 && y(i) !== y(i - 1)) {
         const down = y(i) > y(i - 1);
-        arrow(part, x(i) - GAP - 2, y(i - 1) + (down ? 42 : 0), x(i) + 6, y(i) + (down ? -1 : 43), event.kind === 'bad' ? 'bad' : '');
+        arrow(part, x(i) - GAP - 14, y(i - 1) + (down ? 43 : -1), x(i) + 14, y(i) + (down ? -4 : 46), event.kind === 'bad' ? 'bad' : '');
       }
       states.forEach(({values}, j) => {
         const value = typeof values[i] === 'string' ? {text: values[i], kind: 'soft'} : values[i];
@@ -163,47 +255,59 @@ const renderers = {
   },
 
   sequence(svg, {actors, messages}) {
-    const step = WIDTH / actors.length, row = 48, top = 44, bottom = top + messages.length * row + 16;
+    const step = WIDTH / actors.length, row = 54, top = 40, bottom = top + messages.length * row + 16;
     const x = name => (indexOf(actors, name) + 0.5) * step;
     actors.forEach(name => {
       add(svg, 'path', {d: `M${x(name)} ${top}V${bottom}`, class: 'never'});
-      box(svg, name, 'sys', x(name) - 70, 2, 140, 38);
+      add(svg, 'rect', {x: x(name) - 70, y: 2, width: 140, height: 38, class: 'sys'});
+      label(svg, name, x(name), 26, 126, 'center bold');
     });
     messages.forEach(({from, to, text, kind = ''}, i) => {
       if (from === to) throw new Error(`message to itself: "${text}"`);
       const part = add(svg, 'g', {class: 'part'}), y = top + (i + 1) * row;
       const start = x(from), end = x(to), side = Math.sign(end - start);
-      label(part, `${i + 1}. ${text}`, Math.min(start, end) + 12, y - 12, Math.abs(end - start) - 24, kind === 'bad' ? 'bold' : '');
+      label(part, `${i + 1}. ${text}`, Math.min(start, end) + 12, y - 15, Math.abs(end - start) - 24, kind === 'bad' ? 'bold' : '');
       arrow(part, start, y, end - side * (kind === 'never' ? step / 3 : 2), y, kind);
-      if (kind === 'never') label(part, 'X', end - side * (step / 3 - 10) - 4, y + 5, 20, 'bold');
+      if (kind === 'never') {
+        const lost = end - side * (step / 3 - 14);
+        add(part, 'path', {d: `M${lost - 7} ${y - 7}l14 14m0 -14l-14 14`, class: 'arrow bad'});
+      }
     });
     return bottom;
   },
 
-  blocks(svg, {nodes, edges, groups = []}) {
-    const columns = Math.max(...nodes.map(n => n.at[0])) + 1, rows = Math.max(...nodes.map(n => n.at[1])) + 1;
-    const cell = (WIDTH - 20) / columns, width = cell - 100, height = 46, row = 104, top = 40;
-    const x = n => 14 + n[0] * cell, y = n => top + n[1] * row;
-    groups.forEach(({text, from, to}) => {
-      add(svg, 'rect', {x: x(from) - 12, y: y(from) - 12, width: x(to) - x(from) + width + 24, height: y(to) - y(from) + height + 24, class: 'group'});
-      label(svg, text, x(from) - 12, y(from) - 20, cell, 'muted');
+  // Boxes are [x, y, width, height]. Arrows run between facing sides and turn
+  // at right angles. An arrow end is "id", "id.side" or "id.side@fraction".
+  blocks(svg, {size, nodes, edges, groups = []}) {
+    const ids = nodes.map(n => n.id), drawn = [];
+    [...groups, ...nodes].forEach(({text, box: [x, y, width, height]}) => {
+      if (x < 0 || y < 0 || x + width > size[0] || y + height > size[1]) throw new Error(`"${text}" lies outside the drawing`);
     });
-    nodes.forEach(({text, kind, at}) => box(svg, text, kind, x(at), y(at), width, height));
-    edges.forEach(({from, to, text, kind = ''}) => {
-      const ids = nodes.map(n => n.id), a = nodes[indexOf(ids, from)].at, b = nodes[indexOf(ids, to)].at;
-      const across = b[0] - a[0], down = b[1] - a[1];
-      if (Math.abs(across) + Math.abs(down) !== 1) throw new Error(`${from} and ${to} must be neighbors on the grid`);
-      if (across) {
-        const right = across > 0, start = right ? x(a) + width : x(a), end = right ? x(b) : x(b) + width;
-        label(svg, text, Math.min(start, end) + 16, y(a) + height / 2 - 8, 70);
-        arrow(svg, start + across * 2, y(a) + height / 2, end - across * 2, y(a) + height / 2, kind);
-      } else {
-        const start = y(a) + (down > 0 ? height : 0), end = y(b) + (down > 0 ? 0 : height), middle = x(a) + width / 2;
-        label(svg, text, middle + 10, (start + end) / 2 + 5, width / 2 + 60);
-        arrow(svg, middle, start + down * 2, middle, end - down * 2, kind);
-      }
+    groups.forEach(({text, box: [x, y, width, height]}) => {
+      const group = add(svg, 'g', {class: 'frame'});
+      add(group, 'rect', {x, y, width, height, rx: 6});
+      add(group, 'path', {d: `M${x} ${y + 28}H${x + width}`});
+      label(group, text, x + width / 2, y + 19, width - 16, 'title');
     });
-    return top + (rows - 1) * row + height + 16;
+    nodes.forEach(node => drawNode(svg, node));
+    edges.forEach(edge => {
+      const points = route(edge, end => {
+        const [, id, side, fraction] = /^(.+?)(?:\.(left|right|top|bottom)(?:@([\d.]+))?)?$/.exec(end);
+        return {box: nodes[indexOf(ids, id)].box, side, fraction};
+      });
+      const name = `${edge.from} -> ${edge.to}`, lines = points.slice(1).map((p, i) => span(points[i], p));
+      nodes.forEach(({id, box}) => {
+        if (lines.some(line => overlap(line, grow(box, -1)))) throw new Error(`arrow ${name} runs through "${id}"`);
+      });
+      drawn.push({name, lines, chip: drawEdge(svg, points, edge)});
+    });
+    drawn.forEach(({name, chip}) => {
+      if (!chip) return;
+      const node = nodes.find(({box}) => overlap(chip, box));
+      const other = drawn.find(edge => edge.name !== name && (edge.lines.some(line => overlap(chip, line)) || edge.chip && overlap(chip, edge.chip)));
+      if (node || other) throw new Error(`label of ${name} covers ${node ? `"${node.id}"` : other.name}`);
+    });
+    return size[1];
   }
 };
 
@@ -238,6 +342,15 @@ function addSteps(figure, before) {
   update();
 }
 
+// Says so when part of the drawing is out of sight.
+function addHint(holder) {
+  const hint = document.createElement('p');
+  hint.className = 'hint';
+  hint.textContent = 'Scroll the drawing sideways to see the rest \u2192';
+  holder.before(hint);
+  new ResizeObserver(() => { hint.hidden = holder.scrollWidth <= holder.clientWidth; }).observe(holder);
+}
+
 for (const figure of document.querySelectorAll('[data-diagram]')) {
   const source = figure.querySelector('script'), holder = document.createElement('div');
   holder.className = 'scroll';
@@ -245,7 +358,11 @@ for (const figure of document.querySelectorAll('[data-diagram]')) {
   try {
     const data = JSON.parse(source.textContent);
     const svg = add(holder, 'svg', {role: 'img', 'aria-label': data.label, viewBox: `0 0 ${WIDTH} 400`});
-    svg.setAttribute('viewBox', `0 0 ${WIDTH} ${renderers[figure.dataset.diagram](svg, data)}`);
+    const height = renderers[figure.dataset.diagram](svg, data);
+    const width = data.size ? data.size[0] : WIDTH;
+    svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
+    svg.style.minWidth = `${width}px`; // Smaller would shrink the text.
+    addHint(holder);
     addSteps(figure, holder);
   } catch (error) {
     const message = document.createElement('p');
