@@ -226,11 +226,16 @@ def stored(tmp_path: Path, path: str = "global/one.md") -> str:
 
 
 def push_fact(tmp_path: Path, path: str, text: str) -> None:
-    """Commit a hand-written fact straight to origin, as another tool would."""
+    push_facts(tmp_path, {path: text})
+
+
+def push_facts(tmp_path: Path, files: dict[str, str]) -> None:
+    """Commit hand-written files straight to origin, as another tool would."""
     work = tmp_path / "hand"
     subprocess.run(["git", "clone", "-q", tmp_path / "origin", work], check=True)
-    (work / path).parent.mkdir(parents=True, exist_ok=True)
-    (work / path).write_text(text)
+    for path, text in files.items():
+        (work / path).parent.mkdir(parents=True, exist_ok=True)
+        (work / path).write_text(text)
     git = ["git", "-C", work, "-c", "user.name=t", "-c", "user.email=t@example.com"]
     subprocess.run([*git, "add", "-A"], check=True)
     subprocess.run([*git, "commit", "-q", "-m", "hand"], check=True)
@@ -642,3 +647,132 @@ def test_lock_held_is_logged(run: Run, env: dict[str, str], tmp_path: Path) -> N
     holder.wait()
     assert result.returncode == 4
     assert "holds the lock" in failure_log(tmp_path)
+
+
+def lint_lines(run: Run) -> list[str]:
+    run("sync")
+    return run("lint").stdout.splitlines()
+
+
+def fact_text(summary: str = "s", link: str = "") -> str:
+    return f"---\nformat: 2\ntype: user\nkind: rule\nsummary: {summary}\n---\n\n# T\n\n{link}\n"
+
+
+def test_lint_of_a_clean_repo_finds_nothing(run: Run) -> None:
+    run(*save("global/one.md"))
+    assert lint_lines(run) == ["0 findings in 1 facts"]
+
+
+def test_lint_reports_a_link_to_a_removed_fact(run: Run) -> None:
+    run(*save("global/one.md"))
+    run(*save("global/two.md"), stdin="see [one](one.md)")
+    run("remove", "global/one.md", "--base", version(run, "global/one.md"))
+    assert "global/two.md: dangling link one.md" in lint_lines(run)
+
+
+def test_lint_resolves_links_from_the_facts_directory(run: Run) -> None:
+    run(*save("global/one.md"))
+    run(*save("projects/p/two.md"), stdin="see [one](../../global/one.md)")
+    assert lint_lines(run) == ["0 findings in 2 facts"]
+
+
+@pytest.mark.parametrize("link", ["https://example.com/x.md", "/abs/x.md", "~/x.md"])
+def test_lint_skips_links_that_are_not_relative(run: Run, link: str) -> None:
+    run(*save("global/one.md"), stdin=f"see [x]({link})")
+    assert lint_lines(run) == ["0 findings in 1 facts"]
+
+
+def test_lint_reports_a_fact_without_summary(run: Run, tmp_path: Path) -> None:
+    push_fact(tmp_path, "global/bad.md", "---\ntype: user\n---\n\n# T\n\nbody\n")
+    assert any(line.startswith("global/bad.md: needs a 'summary:'") for line in lint_lines(run))
+
+
+def test_lint_reports_a_file_outside_the_layout(run: Run, tmp_path: Path) -> None:
+    push_fact(tmp_path, "global/Bad_Name.md", fact_text())
+    assert "global/Bad_Name.md: outside the fact layout, not indexed" in lint_lines(run)
+
+
+def test_lint_reports_a_hand_edited_index(run: Run, tmp_path: Path) -> None:
+    run(*save("global/one.md"))
+    push_fact(tmp_path, "MEMORY.md", "# Memory index\n\nmine\n")
+    assert "MEMORY.md: differs from the index rebuilt from the facts" in lint_lines(run)
+
+
+def test_lint_findings_do_not_change_the_exit_code(run: Run, tmp_path: Path) -> None:
+    push_fact(tmp_path, "global/Bad_Name.md", fact_text())
+    run("sync")
+    assert run("lint").returncode == 0
+
+
+def test_lint_of_an_empty_repo_is_clean(run: Run) -> None:
+    assert run("lint").stdout == "0 findings in 0 facts\n"
+
+
+def test_lint_works_with_origin_gone_and_writes_nothing(run: Run, tmp_path: Path) -> None:
+    run(*save("global/one.md"))
+    (tmp_path / "origin").rename(tmp_path / "gone")
+    files = lambda: sorted(p for p in (tmp_path / "a").rglob("*") if ".git/objects" not in str(p))
+    before = [(p, p.stat().st_mtime_ns) for p in files()]
+    result = run("lint")
+    assert result.stdout == "0 findings in 1 facts\n"
+    assert [(p, p.stat().st_mtime_ns) for p in files()] == before
+
+
+def test_lint_skips_a_link_to_a_file_that_is_not_markdown(run: Run) -> None:
+    run(*save("global/one.md"), stdin="see [x](pic.png)")
+    assert lint_lines(run) == ["0 findings in 1 facts"]
+
+
+def test_lint_accepts_a_link_with_an_anchor(run: Run) -> None:
+    run(*save("global/one.md"))
+    run(*save("global/two.md"), stdin="see [one](one.md#part)")
+    assert lint_lines(run) == ["0 findings in 2 facts"]
+
+
+def test_lint_reports_a_link_that_leaves_the_repo(run: Run) -> None:
+    run(*save("global/one.md"), stdin="see [x](../../../x.md)")
+    assert "global/one.md: dangling link ../../../x.md" in lint_lines(run)
+
+
+def test_lint_reports_a_repeated_dangling_link_once(run: Run) -> None:
+    run(*save("global/one.md"), stdin="[a](gone.md) and [b](gone.md)")
+    found = [line for line in lint_lines(run) if "dangling" in line]
+    assert len(found) == 1
+
+
+def test_lint_in_a_missing_clone_says_so(run: Run) -> None:
+    result = run("lint", clone="c")
+    assert result.returncode == 1
+    assert "not a memory clone" in result.stderr
+
+
+def test_lint_reports_an_index_that_would_reach_the_limit(run: Run, tmp_path: Path) -> None:
+    push_facts(tmp_path, {f"global/f{number}.md": fact_text() for number in range(199)})
+    lines = lint_lines(run)
+    assert any("would reach 200 lines" in line for line in lines)
+
+
+def test_lint_reports_a_git_failure_as_exit_4(run: Run, env: dict[str, str], tmp_path: Path) -> None:
+    run(*save("global/one.md"))
+    path = shim(tmp_path, env, "exit 128", command="ls-tree")
+    result = run("lint", PATH=path)
+    assert result.returncode == 4
+
+
+def test_lint_reports_a_fact_that_is_not_utf8(run: Run, tmp_path: Path) -> None:
+    work = tmp_path / "hand"
+    subprocess.run(["git", "clone", "-q", tmp_path / "origin", work], check=True)
+    (work / "global").mkdir()
+    (work / "global" / "a.md").write_bytes(b"\xff\xfe")
+    git = ["git", "-C", work, "-c", "user.name=t", "-c", "user.email=t@example.com"]
+    subprocess.run([*git, "add", "-A"], check=True)
+    subprocess.run([*git, "commit", "-q", "-m", "raw"], check=True)
+    subprocess.run([*git, "push", "-q", "origin", "HEAD:main"], check=True)
+    lines = lint_lines(run)
+    assert any(line.startswith("global/a.md: ") for line in lines)
+    assert "Traceback" not in run("lint").stderr
+
+
+def test_lint_reports_a_fact_from_a_newer_format(run: Run, tmp_path: Path) -> None:
+    push_fact(tmp_path, "global/new.md", fact_text().replace("format: 2", "format: 3"))
+    assert any("newer agent-memory" in line for line in lint_lines(run))

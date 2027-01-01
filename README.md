@@ -64,6 +64,12 @@ with `agent-memory brief:`. It always exits 0: when origin does not
 answer, a `WARNING: not synchronised` line says why, on stdout, where
 the model reads it.
 
+`agent-memory lint` checks the local copy and changes nothing: links
+between facts that point nowhere, facts without a summary or title,
+files the index leaves out, and a `MEMORY.md` that differs from the
+index rebuilt from the facts. Findings print one per line and the exit
+code stays 0; run `sync` first when freshness matters.
+
 Parallel updates cannot overwrite each other: one command at a time per
 clone, a change to an existing fact must name the version it read, a
 change is built on the origin's head and pushed before the local copy

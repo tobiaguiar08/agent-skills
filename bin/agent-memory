@@ -14,9 +14,11 @@ reports a failed sync as a WARNING line on stdout.
 """
 
 import argparse
+import contextlib
 import datetime
 import fcntl
 import os
+import posixpath
 import re
 import signal
 import socket
@@ -62,9 +64,20 @@ class TimedOut(Failure):
         self.command = command
 
 
+class IndexFull(Failure):
+    def __init__(self) -> None:
+        super().__init__(f"{INDEX} would reach {INDEX_LIMIT} lines; drop or merge facts first")
+
+
 class LockBusy(Failure):
     def __init__(self) -> None:
         super().__init__("another agent-memory command holds the lock", 4)
+
+
+def kill_group(pid: int) -> None:
+    """SIGKILL a process group; it is already gone when its leader was reaped."""
+    with contextlib.suppress(ProcessLookupError):
+        os.killpg(pid, signal.SIGKILL)
 
 
 def git(
@@ -98,11 +111,11 @@ def git(
             out, err = process.communicate(stdin, timeout=limit)
             done = subprocess.CompletedProcess(args, process.returncode, out, err)
         except subprocess.TimeoutExpired:
-            os.killpg(process.pid, signal.SIGKILL)
+            kill_group(process.pid)
             process.communicate()
             done = subprocess.CompletedProcess(args, 124, "", f"timed out after {limit:g}s")
         except UnicodeError as error:
-            os.killpg(process.pid, signal.SIGKILL)
+            kill_group(process.pid)
             raise Failure(f"git {' '.join(args)}: not UTF-8 text") from error
     if check and done.returncode == 124:
         raise TimedOut(f"git {args[0]}: {done.stderr.strip()}", args[0])
@@ -122,14 +135,18 @@ def is_ancestor(old: str, new: str) -> bool:
     return git("merge-base", "--is-ancestor", old, new, check=False).returncode == 0
 
 
+def require_clone() -> None:
+    if not (ROOT / ".git").is_dir():
+        raise Failure(f"{ROOT} is not a memory clone; run: agent-memory install <url>")
+
+
 @contextmanager
 def locked(wait: float | None = None) -> Iterator[None]:
     """One command at a time per clone; the kernel drops the lock on exit.
 
     Waits at most `wait` seconds, by default four times TIMEOUT.
     """
-    if not (ROOT / ".git").is_dir():
-        raise Failure(f"{ROOT} is not a memory clone; run: agent-memory install <url>")
+    require_clone()
     with (ROOT / ".git" / "agent-memory.lock").open("w") as handle:
         deadline = time.monotonic() + (4 * TIMEOUT if wait is None else wait)
         while True:
@@ -319,7 +336,7 @@ def build_index(head: str | None, changes: Changes) -> str:
     text = "\n".join(lines) + "\n"
     old = (show(head, INDEX) or "").count("\n")
     if text.count("\n") >= INDEX_LIMIT and text.count("\n") > old:
-        raise Failure(f"{INDEX} would reach {INDEX_LIMIT} lines; drop or merge facts first")
+        raise IndexFull
     return text
 
 
@@ -535,6 +552,101 @@ def brief(args: argparse.Namespace) -> None:
     print("\n".join(head[1:]))
 
 
+LINK = re.compile(r"\]\(([^)\s]+\.md)(#[^)]*)?\)")
+SCHEME_OR_ABSOLUTE = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*:|[/~]")
+
+
+def head_files(head: str | None) -> list[str]:
+    return git("ls-tree", "-r", "--name-only", head).stdout.split("\n")[:-1] if head else []
+
+
+def fact_files(files: list[str]) -> list[str]:
+    return [path for path in files if FACT.fullmatch(path)]
+
+
+Texts = dict[str, str]
+
+
+def dangling_links(head: str | None, files: list[str], texts: Texts) -> list[str]:
+    """Relative links between facts that point at a file not in HEAD.
+
+    Links inside code spans are matched too; a false finding costs one line.
+    """
+    present = set(files)
+    found = set()
+    for path, text in texts.items():
+        for target, _ in LINK.findall(text):
+            if SCHEME_OR_ABSOLUTE.match(target):
+                continue
+            resolved = posixpath.normpath(posixpath.join(posixpath.dirname(path), target))
+            if resolved not in present:
+                found.add(f"{path}: dangling link {target}")
+    return sorted(found)
+
+
+def unreadable_facts(head: str | None, files: list[str], texts: Texts) -> list[str]:
+    """Facts without a summary or a title: a hand edit, since save refuses them."""
+    found = []
+    for path, text in texts.items():
+        try:
+            check_format(path, text)
+            parse(path, text)
+        except Failure as failure:
+            found.append(f"{path}: {str(failure).removeprefix(path + ': ')}")
+    return found
+
+
+def stray_files(head: str | None, files: list[str], texts: Texts) -> list[str]:
+    """Files the index silently leaves out: under the layout, not a fact path."""
+    return [
+        f"{path}: outside the fact layout, not indexed"
+        for path in files
+        if path.split("/")[0] in ("global", "projects") and not FACT.fullmatch(path)
+    ]
+
+
+def index_drift(head: str | None, files: list[str], texts: Texts) -> list[str]:
+    """MEMORY.md in HEAD differs from the index rebuilt from the facts."""
+    if head is None:
+        return []
+    try:
+        rebuilt = build_index(head, {})
+    except IndexFull:
+        return [f"{INDEX}: the rebuilt index would reach {INDEX_LIMIT} lines"]
+    except Failure as failure:
+        if failure.code == 4:  # git itself failed: not a finding
+            raise
+        return []  # a fact the index cannot read has its own finding
+    if show(head, INDEX) == rebuilt:
+        return []
+    return [f"{INDEX}: differs from the index rebuilt from the facts"]
+
+
+CHECKS = [dangling_links, unreadable_facts, stray_files, index_drift]
+
+
+def lint(_: argparse.Namespace) -> None:
+    """Print one finding per line, sorted by path. Reads local HEAD only.
+
+    Findings are data, so the exit code stays 0. Git failing is exit 4, as
+    in every other command. No lock and no fetch: run sync first when
+    freshness matters.
+    """
+    require_clone()
+    head = resolve("HEAD")
+    files = head_files(head)
+    texts: Texts = {}
+    for path in fact_files(files):
+        try:
+            texts[path] = show(head, path) or ""
+        except Failure as failure:
+            if failure.code == 4:
+                raise
+            texts[path] = ""  # not UTF-8: parse() reports it as unreadable
+    findings = sorted(line for check in CHECKS for line in check(head, files, texts))
+    print("\n".join([*findings, f"{len(findings)} findings in {len(texts)} facts"]))
+
+
 def same_origin(url: str) -> bool:
     """Compare with the configured URL, before any insteadOf rewriting."""
     origin = git("config", "remote.origin.url").stdout.strip()
@@ -581,6 +693,7 @@ def parse_args() -> argparse.Namespace:
     setup = commands.add_parser("install", help="clone the memory repo, or update it")
     setup.add_argument("url", nargs="?")
     commands.add_parser("sync", help="fetch other machines' facts")
+    commands.add_parser("lint", help="check the facts in local HEAD, read-only")
     summary = commands.add_parser("brief", help="sync if origin answers in time, print the index")
     summary.add_argument("--deadline", type=positive(float), default=10, help="seconds for the whole command")
     summary.add_argument("--max-chars", type=positive(int), default=9000, help="longest text printed")
@@ -640,6 +753,9 @@ def main() -> int:
             return 0
         if args.command == "brief":
             brief(args)
+            return 0
+        if args.command == "lint":
+            lint(args)
             return 0
         if args.command == "save":
             try:
