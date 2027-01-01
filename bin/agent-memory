@@ -15,6 +15,7 @@ reports a failed sync as a WARNING line on stdout.
 
 import argparse
 import contextlib
+import dataclasses
 import datetime
 import fcntl
 import os
@@ -565,16 +566,28 @@ def fact_files(files: list[str]) -> list[str]:
 
 
 Texts = dict[str, str]
+STALE_DAYS = 60  # a guess; tune it after a month of real output
 
 
-def dangling_links(head: str | None, files: list[str], texts: Texts) -> list[str]:
+@dataclasses.dataclass(frozen=True)
+class Snapshot:
+    """What every lint check reads: one commit, read once."""
+
+    head: str | None
+    files: list[str]
+    texts: Texts  # fact path -> text
+    stale_days: int
+    today: datetime.date
+
+
+def dangling_links(snap: Snapshot) -> list[str]:
     """Relative links between facts that point at a file not in HEAD.
 
     Links inside code spans are matched too; a false finding costs one line.
     """
-    present = set(files)
+    present = set(snap.files)
     found = set()
-    for path, text in texts.items():
+    for path, text in snap.texts.items():
         for target, _ in LINK.findall(text):
             if SCHEME_OR_ABSOLUTE.match(target):
                 continue
@@ -584,10 +597,13 @@ def dangling_links(head: str | None, files: list[str], texts: Texts) -> list[str
     return sorted(found)
 
 
-def unreadable_facts(head: str | None, files: list[str], texts: Texts) -> list[str]:
-    """Facts without a summary or a title: a hand edit, since save refuses them."""
+def unreadable_facts(snap: Snapshot) -> list[str]:
+    """Facts without a summary or a title, or in a format this tool does not know.
+
+    save refuses the first, so a hit means a hand edit.
+    """
     found = []
-    for path, text in texts.items():
+    for path, text in snap.texts.items():
         try:
             check_format(path, text)
             parse(path, text)
@@ -596,42 +612,78 @@ def unreadable_facts(head: str | None, files: list[str], texts: Texts) -> list[s
     return found
 
 
-def stray_files(head: str | None, files: list[str], texts: Texts) -> list[str]:
+def stray_files(snap: Snapshot) -> list[str]:
     """Files the index silently leaves out: under the layout, not a fact path."""
     return [
         f"{path}: outside the fact layout, not indexed"
-        for path in files
+        for path in snap.files
         if path.split("/")[0] in ("global", "projects") and not FACT.fullmatch(path)
     ]
 
 
-def index_drift(head: str | None, files: list[str], texts: Texts) -> list[str]:
+def index_drift(snap: Snapshot) -> list[str]:
     """MEMORY.md in HEAD differs from the index rebuilt from the facts."""
-    if head is None:
+    if snap.head is None:
         return []
     try:
-        rebuilt = build_index(head, {})
+        rebuilt = build_index(snap.head, {})
     except IndexFull:
         return [f"{INDEX}: the rebuilt index would reach {INDEX_LIMIT} lines"]
     except Failure as failure:
         if failure.code == 4:  # git itself failed: not a finding
             raise
         return []  # a fact the index cannot read has its own finding
-    if show(head, INDEX) == rebuilt:
+    if show(snap.head, INDEX) == rebuilt:
         return []
     return [f"{INDEX}: differs from the index rebuilt from the facts"]
 
 
-CHECKS = [dangling_links, unreadable_facts, stray_files, index_drift]
+def dated_facts(snap: Snapshot) -> Iterator[tuple[str, dict[str, str]]]:
+    """Fields of every fact that parses; the others have their own finding."""
+    for path, text in snap.texts.items():
+        try:
+            yield path, fields_of(path, text)
+        except Failure:
+            continue
 
 
-def lint(_: argparse.Namespace) -> None:
-    """Print one finding per line, sorted by path. Reads local HEAD only.
+def as_date(value: str) -> datetime.date | None:
+    return datetime.date.fromisoformat(value) if valid_date(value) else None
 
-    Findings are data, so the exit code stays 0. Git failing is exit 4, as
-    in every other command. No lock and no fetch: run sync first when
-    freshness matters.
-    """
+
+def expired_facts(snap: Snapshot) -> list[str]:
+    """Facts whose expires date is before today. Nothing is deleted."""
+    found = []
+    for path, fields in dated_facts(snap):
+        end = as_date(fields.get("expires", ""))
+        if end and end < snap.today:
+            found.append(f"{path}: expired {end}")
+    return found
+
+
+def stale_facts(snap: Snapshot) -> list[str]:
+    """State facts with no expires date, not updated for more than stale_days."""
+    found = []
+    for path, fields in dated_facts(snap):
+        updated = as_date(fields.get("updated", ""))
+        if fields["kind"] == "state" and "expires" not in fields and updated:
+            age = (snap.today - updated).days
+            if age > snap.stale_days:
+                found.append(f"{path}: state not updated for {age} days")
+    return found
+
+
+CHECKS = [
+    dangling_links,
+    unreadable_facts,
+    stray_files,
+    index_drift,
+    expired_facts,
+    stale_facts,
+]
+
+
+def read_snapshot(stale_days: int) -> Snapshot:
     require_clone()
     head = resolve("HEAD")
     files = head_files(head)
@@ -643,8 +695,23 @@ def lint(_: argparse.Namespace) -> None:
             if failure.code == 4:
                 raise
             texts[path] = ""  # not UTF-8: parse() reports it as unreadable
-    findings = sorted(line for check in CHECKS for line in check(head, files, texts))
-    print("\n".join([*findings, f"{len(findings)} findings in {len(texts)} facts"]))
+    try:
+        now = datetime.date.fromisoformat(today())
+    except ValueError as error:
+        raise Failure(f"AGENT_MEMORY_TODAY is not a date: {today()}") from error
+    return Snapshot(head, files, texts, stale_days, now)
+
+
+def lint(args: argparse.Namespace) -> None:
+    """Print one finding per line, sorted by path. Reads local HEAD only.
+
+    Findings are data, so the exit code stays 0. Git failing is exit 4, as
+    in every other command. No lock and no fetch: run sync first when
+    freshness matters.
+    """
+    snap = read_snapshot(args.stale_days)
+    findings = sorted(line for check in CHECKS for line in check(snap))
+    print("\n".join([*findings, f"{len(findings)} findings in {len(snap.texts)} facts"]))
 
 
 def same_origin(url: str) -> bool:
@@ -693,7 +760,9 @@ def parse_args() -> argparse.Namespace:
     setup = commands.add_parser("install", help="clone the memory repo, or update it")
     setup.add_argument("url", nargs="?")
     commands.add_parser("sync", help="fetch other machines' facts")
-    commands.add_parser("lint", help="check the facts in local HEAD, read-only")
+    check = commands.add_parser("lint", help="check the facts in local HEAD, read-only")
+    check.add_argument("--stale-days", type=positive(int), default=STALE_DAYS,
+                       help="report state facts not updated for more days than this")
     summary = commands.add_parser("brief", help="sync if origin answers in time, print the index")
     summary.add_argument("--deadline", type=positive(float), default=10, help="seconds for the whole command")
     summary.add_argument("--max-chars", type=positive(int), default=9000, help="longest text printed")

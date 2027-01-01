@@ -776,3 +776,48 @@ def test_lint_reports_a_fact_that_is_not_utf8(run: Run, tmp_path: Path) -> None:
 def test_lint_reports_a_fact_from_a_newer_format(run: Run, tmp_path: Path) -> None:
     push_fact(tmp_path, "global/new.md", fact_text().replace("format: 2", "format: 3"))
     assert any("newer agent-memory" in line for line in lint_lines(run))
+
+
+def save_on(run: Run, day: str, path: str, *more: str) -> None:
+    run(*save(path, *more), AGENT_MEMORY_TODAY=day)
+
+
+def test_lint_reports_an_expired_fact(run: Run) -> None:
+    save_on(run, "2027-01-01", "global/one.md", "--expires", "2027-01-31")
+    run("sync")
+    lines = run("lint", AGENT_MEMORY_TODAY="2027-02-01").stdout.splitlines()
+    assert "global/one.md: expired 2027-01-31" in lines
+
+
+def test_lint_does_not_report_a_fact_that_expires_today(run: Run) -> None:
+    save_on(run, "2027-01-01", "global/one.md", "--expires", "2027-02-01")
+    assert run("lint", AGENT_MEMORY_TODAY="2027-02-01").stdout == "0 findings in 1 facts\n"
+
+
+def test_lint_reports_a_state_fact_past_the_stale_limit(run: Run) -> None:
+    save_on(run, "2026-11-01", "global/one.md", "--kind", "state")
+    out = run("lint", "--stale-days", "60", AGENT_MEMORY_TODAY="2027-01-01").stdout
+    assert "global/one.md: state not updated for 61 days" in out
+
+
+def test_lint_stale_limit_is_a_flag(run: Run) -> None:
+    save_on(run, "2026-11-01", "global/one.md", "--kind", "state")
+    out = run("lint", "--stale-days", "90", AGENT_MEMORY_TODAY="2027-01-01").stdout
+    assert out == "0 findings in 1 facts\n"
+
+
+def test_lint_does_not_call_a_rule_stale(run: Run) -> None:
+    save_on(run, "2025-11-27", "global/one.md", "--kind", "rule")
+    assert run("lint", AGENT_MEMORY_TODAY="2027-01-01").stdout == "0 findings in 1 facts\n"
+
+
+def test_lint_does_not_call_a_state_fact_with_an_end_date_stale(run: Run) -> None:
+    save_on(run, "2026-01-01", "global/one.md", "--kind", "state", "--expires", "2028-01-01")
+    assert run("lint", AGENT_MEMORY_TODAY="2027-01-01").stdout == "0 findings in 1 facts\n"
+
+
+def test_lint_reads_the_date_of_a_format_1_project_fact(run: Run, tmp_path: Path) -> None:
+    push_fact(tmp_path, "global/old.md", FORMAT_1.format(type="project"))
+    run("sync")
+    out = run("lint", AGENT_MEMORY_TODAY="2027-02-01").stdout
+    assert "global/old.md: state not updated for 62 days" in out
