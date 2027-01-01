@@ -8,7 +8,9 @@ adapter maps one harness's event to that name. A new hook is one table row.
 
 `run` exits 0 and prints plain text, because a hook must not fail a session.
 A hook that fails or runs out of time becomes one line of text. Exit 2 is a
-usage error, including a hook table that cannot be read.
+usage error, including a hook table that cannot be read. `install`,
+`uninstall` and `status` manage the adapters; exit 1 means a config file was
+refused and left as it was.
 """
 
 import argparse
@@ -16,9 +18,11 @@ import contextlib
 import dataclasses
 import json
 import os
+import shlex
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -155,6 +159,196 @@ def run(args: argparse.Namespace) -> int:
     return 0
 
 
+class Refused(Exception):
+    """A config file that an install or uninstall must not touch."""
+
+
+class Claude:
+    """Claude Code: a SessionStart entry in ~/.claude/settings.json.
+
+    Plain stdout of a SessionStart hook that exits 0 reaches the model. The
+    matcher leaves out resume and fork: the transcript already holds the brief.
+    Claude Code writes this file too: the rename protects against a half-written
+    file, not against a lost update, so install while no session edits settings.
+    A new settings file gets mode 0600; an existing one keeps its mode.
+    """
+
+    name = "claude"
+    matcher = "startup|clear|compact"
+    timeout = 15
+
+    @property
+    def directory(self) -> Path:
+        return Path.home() / ".claude"
+
+    @property
+    def settings(self) -> Path:
+        return self.directory / "settings.json"
+
+    @property
+    def tool(self) -> Path:
+        return Path.home() / ".local" / "bin" / "agent-hooks"
+
+    @property
+    def command(self) -> str:
+        return f"{shlex.quote(str(self.tool))} run session-start --harness claude --deadline 10 --max-chars 9000"
+
+    def present(self) -> bool:
+        return self.directory.is_dir()
+
+    def load(self) -> dict:
+        """The settings, or Refused when they cannot be read or have an unexpected shape."""
+        try:
+            data = json.loads(self.settings.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return {}
+        except OSError as error:
+            raise Refused(f"cannot read {self.settings} ({error.strerror}); nothing changed") from error
+        except ValueError as error:
+            raise Refused(f"{self.settings} is not valid JSON ({error}); nothing changed") from error
+        hooks = data.get("hooks", {}) if isinstance(data, dict) else None
+        groups = hooks.get("SessionStart", []) if isinstance(hooks, dict) else None
+        shaped = isinstance(groups, list) and all(
+            isinstance(group, dict) and isinstance(group.get("hooks", []), list) for group in groups
+        )
+        if not shaped:
+            raise Refused(f"{self.settings} has an unexpected shape under hooks.SessionStart; nothing changed")
+        return data
+
+    def is_ours(self, hook: object) -> bool:
+        """Only a command of the form this adapter writes, whichever path it names."""
+        if not isinstance(hook, dict) or not isinstance(hook.get("command"), str):
+            return False
+        try:
+            words = shlex.split(hook["command"])
+        except ValueError:
+            return False
+        return (
+            len(words) >= 5
+            and Path(words[0]).name == "agent-hooks"
+            and words[1:3] == ["run", "session-start"]
+            and words[3:5] == ["--harness", "claude"]
+        )
+
+    def ours(self, data: dict) -> list[tuple[dict, dict]]:
+        groups = data.get("hooks", {}).get("SessionStart", [])
+        return [(group, hook) for group in groups for hook in group.get("hooks", []) if self.is_ours(hook)]
+
+    def state(self, data: dict) -> str:
+        """absent, installed (one entry, exactly as written) or differs."""
+        found = self.ours(data)
+        if not found:
+            return "absent"
+        if len(found) > 1:
+            return "differs"
+        group, hook = found[0]
+        exact = (
+            hook.get("command") == self.command
+            and hook.get("timeout") == self.timeout
+            and group.get("matcher") == self.matcher
+        )
+        return "installed" if exact else "differs"
+
+    def status(self) -> str:
+        if not self.present():
+            return "absent (~/.claude not found)"
+        try:
+            state = self.state(self.load())
+        except Refused as refusal:
+            return f"refused ({refusal})"
+        return state if state != "absent" else f"absent (no entry in {self.settings})"
+
+    def write(self, data: dict) -> None:
+        target = self.settings.resolve()  # a symlink into a dotfiles repo stays a symlink
+        mode = target.stat().st_mode & 0o777 if target.exists() else 0o600
+        text = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+        name = None
+        try:
+            handle, name = tempfile.mkstemp(dir=target.parent, prefix=".settings-")
+            with os.fdopen(handle, "w", encoding="utf-8") as out:
+                out.write(text)
+                out.flush()
+                os.fsync(out.fileno())
+            os.chmod(name, mode)
+            os.replace(name, target)
+        except OSError as error:
+            if name:
+                with contextlib.suppress(OSError):
+                    os.unlink(name)
+            raise Refused(f"cannot write {target} ({error.strerror}); nothing changed") from error
+
+    def strip(self, data: dict) -> None:
+        """Remove this adapter's hooks and the groups that leaves empty."""
+        hooks = data["hooks"]
+        kept = []
+        for group in hooks["SessionStart"]:
+            mine = [h for h in group.get("hooks", []) if self.is_ours(h)]
+            if not mine:
+                kept.append(group)
+                continue
+            rest = [h for h in group["hooks"] if not self.is_ours(h)]
+            if rest:
+                kept.append({**group, "hooks": rest})
+        if kept:
+            hooks["SessionStart"] = kept
+        else:
+            del hooks["SessionStart"]
+        if not hooks:
+            del data["hooks"]
+
+    def install(self) -> str:
+        if not self.present():
+            return "absent (~/.claude not found), nothing created"
+        if not (self.tool.is_file() and os.access(self.tool, os.X_OK)):
+            raise Refused(f"{self.tool} is missing or not executable; run install.sh first")
+        data = self.load()
+        if self.state(data) == "installed":
+            return "already installed, nothing changed"
+        if data.get("hooks", {}).get("SessionStart") is not None:
+            self.strip(data)
+        entry = {"type": "command", "command": self.command, "timeout": self.timeout}
+        data.setdefault("hooks", {}).setdefault("SessionStart", []).append(
+            {"matcher": self.matcher, "hooks": [entry]}
+        )
+        self.write(data)
+        return f"installed in {self.settings}"
+
+    def uninstall(self) -> str:
+        if not self.present():
+            return "absent (~/.claude not found), nothing to remove"
+        data = self.load()
+        if not self.ours(data):
+            return "nothing to remove"
+        self.strip(data)
+        self.write(data)
+        return f"removed from {self.settings}"
+
+
+ADAPTERS = {adapter.name: adapter for adapter in (Claude(),)}
+
+
+def manage(args: argparse.Namespace) -> int:
+    unknown = [name for name in args.harness if name not in ADAPTERS]
+    if unknown:
+        print(f"agent-hooks: unknown harness {unknown[0]} (known: {', '.join(ADAPTERS)})", file=sys.stderr)
+        return 2
+    named = [ADAPTERS[n] for n in args.harness]
+    if args.command == "status":
+        chosen = named or list(ADAPTERS.values())
+    else:
+        chosen = named or [a for a in ADAPTERS.values() if a.present()]
+    code = 0
+    for adapter in chosen:
+        try:
+            line = adapter.status() if args.command == "status" else getattr(adapter, args.command)()
+        except Refused as refusal:
+            print(f"agent-hooks: {adapter.name}: {refusal}", file=sys.stderr)
+            code = 1
+            continue
+        print(f"{adapter.name}: {line}")
+    return code
+
+
 def positive(kind: Callable[[str], float]) -> Callable[[str], float]:
     def parse_number(value: str) -> float:
         number = kind(value)
@@ -174,11 +368,20 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     runner.add_argument("--deadline", type=positive(float), default=10, help="seconds for all hooks")
     runner.add_argument("--max-chars", type=positive(int), default=9000, help="longest text printed")
     runner.add_argument("--table", help="JSON hook table instead of the built-in one (tests)")
+    for name, text in (
+        ("install", "register the hook in the harnesses that are present"),
+        ("uninstall", "remove what install wrote"),
+    ):
+        commands.add_parser(name, help=text).add_argument("harness", nargs="*")
+    commands.add_parser("status", help="say where the hook is registered").add_argument(
+        "harness", nargs="*"
+    )
     return parser.parse_args(argv)
 
 
 def main() -> int:
-    return run(parse_args())
+    args = parse_args()
+    return run(args) if args.command == "run" else manage(args)
 
 
 if __name__ == "__main__":

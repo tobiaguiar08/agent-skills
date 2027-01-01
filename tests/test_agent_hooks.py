@@ -199,3 +199,266 @@ def test_a_limit_smaller_than_the_notice_cuts_the_text(tmp_path: Path) -> None:
 @pytest.mark.parametrize("value", ["0", "-5"])
 def test_max_chars_must_be_positive(tmp_path: Path, value: str) -> None:
     assert run("session-start", "--max-chars", value, "--table", table(tmp_path, one="true")).returncode == 2
+
+
+SETTINGS = {
+    "model": "x",
+    "hooks": {
+        "PreToolUse": [
+            {"matcher": "Bash", "hooks": [{"type": "command", "command": "echo \u00e9", "timeout": 10}]}
+        ]
+    },
+}
+
+
+def manage(home: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, TOOL, *args],
+        capture_output=True,
+        text=True,
+        env={"PATH": "/usr/bin:/bin", "HOME": str(home)},
+    )
+
+
+def claude_home(tmp_path: Path, settings: object | None = SETTINGS) -> Path:
+    """A home with ~/.claude, and the tool linked where install expects it."""
+    (tmp_path / ".claude").mkdir()
+    (tmp_path / ".local" / "bin").mkdir(parents=True)
+    (tmp_path / ".local" / "bin" / "agent-hooks").symlink_to(TOOL)
+    if settings is not None:
+        (tmp_path / ".claude" / "settings.json").write_text(json.dumps(settings, indent=2, ensure_ascii=False) + "\n")
+    return tmp_path
+
+
+def settings_of(home: Path) -> dict:
+    return json.loads((home / ".claude" / "settings.json").read_text())
+
+
+def test_install_adds_a_session_start_entry(tmp_path: Path) -> None:
+    home = claude_home(tmp_path)
+    assert manage(home, "install").returncode == 0
+    entry = settings_of(home)["hooks"]["SessionStart"][0]
+    assert entry["matcher"] == "startup|clear|compact"
+    assert entry["hooks"][0]["command"].startswith(f"{home}/.local/bin/agent-hooks run session-start")
+    assert entry["hooks"][0]["timeout"] == 15
+
+
+def test_install_keeps_the_other_settings_and_hooks(tmp_path: Path) -> None:
+    home = claude_home(tmp_path)
+    manage(home, "install")
+    after = settings_of(home)
+    assert after["model"] == "x"
+    assert after["hooks"]["PreToolUse"] == SETTINGS["hooks"]["PreToolUse"]
+
+
+def test_install_keeps_non_ascii_text_as_written(tmp_path: Path) -> None:
+    home = claude_home(tmp_path)
+    manage(home, "install")
+    assert "\u00e9" in (home / ".claude" / "settings.json").read_text()
+
+
+def test_install_twice_leaves_one_entry_and_says_so(tmp_path: Path) -> None:
+    home = claude_home(tmp_path)
+    manage(home, "install")
+    again = manage(home, "install")
+    assert len(settings_of(home)["hooks"]["SessionStart"]) == 1
+    assert "already installed" in again.stdout
+
+
+def test_a_second_install_does_not_rewrite_the_file(tmp_path: Path) -> None:
+    home = claude_home(tmp_path)
+    manage(home, "install")
+    path = home / ".claude" / "settings.json"
+    before = path.stat().st_mtime_ns
+    manage(home, "install")
+    assert path.stat().st_mtime_ns == before
+
+
+def test_uninstall_removes_the_entry_and_keeps_the_rest(tmp_path: Path) -> None:
+    home = claude_home(tmp_path)
+    manage(home, "install")
+    manage(home, "uninstall")
+    assert settings_of(home) == SETTINGS
+
+
+def test_uninstall_keeps_a_session_start_entry_it_did_not_write(tmp_path: Path) -> None:
+    other = {"matcher": "startup", "hooks": [{"type": "command", "command": "echo mine"}]}
+    home = claude_home(tmp_path, {"hooks": {"SessionStart": [other]}})
+    manage(home, "install")
+    manage(home, "uninstall")
+    assert settings_of(home) == {"hooks": {"SessionStart": [other]}}
+
+
+def test_install_replaces_its_own_entry_when_the_command_differs(tmp_path: Path) -> None:
+    command = "/old/agent-hooks run session-start --harness claude --deadline 3"
+    old = {"matcher": "startup", "hooks": [{"type": "command", "command": command}]}
+    home = claude_home(tmp_path, {"hooks": {"SessionStart": [old]}})
+    assert "differs" in manage(home, "status").stdout
+    manage(home, "install")
+    groups = settings_of(home)["hooks"]["SessionStart"]
+    assert len(groups) == 1
+    assert groups[0]["matcher"] == "startup|clear|compact"
+    assert manage(home, "status").stdout == "claude: installed\n"
+
+
+def test_invalid_json_is_refused_and_left_byte_identical(tmp_path: Path) -> None:
+    home = claude_home(tmp_path, None)
+    path = home / ".claude" / "settings.json"
+    path.write_bytes(b'{"hooks": oops')
+    result = manage(home, "install")
+    assert result.returncode == 1
+    assert path.read_bytes() == b'{"hooks": oops'
+
+
+@pytest.mark.parametrize("shape", [[], {"hooks": []}, {"hooks": {"SessionStart": {}}}])
+def test_an_unexpected_shape_is_refused_and_left_alone(tmp_path: Path, shape: object) -> None:
+    home = claude_home(tmp_path, shape)
+    path = home / ".claude" / "settings.json"
+    before = path.read_bytes()
+    assert manage(home, "install").returncode == 1
+    assert path.read_bytes() == before
+
+
+def test_a_missing_claude_directory_creates_nothing(tmp_path: Path) -> None:
+    result = manage(tmp_path, "install")
+    assert result.returncode == 0
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_install_without_a_settings_file_creates_it(tmp_path: Path) -> None:
+    home = claude_home(tmp_path, None)
+    manage(home, "install")
+    assert "SessionStart" in settings_of(home)["hooks"]
+
+
+def test_a_symlinked_settings_file_stays_a_symlink(tmp_path: Path) -> None:
+    home = claude_home(tmp_path, None)
+    target = tmp_path / "dotfiles" / "settings.json"
+    target.parent.mkdir()
+    target.write_text(json.dumps(SETTINGS))
+    (home / ".claude" / "settings.json").symlink_to(target)
+    manage(home, "install")
+    assert (home / ".claude" / "settings.json").is_symlink()
+    assert "SessionStart" in json.loads(target.read_text())["hooks"]
+
+
+def test_install_keeps_the_file_mode(tmp_path: Path) -> None:
+    home = claude_home(tmp_path)
+    path = home / ".claude" / "settings.json"
+    path.chmod(0o640)
+    manage(home, "install")
+    assert path.stat().st_mode & 0o777 == 0o640
+
+
+def test_install_leaves_no_temporary_file(tmp_path: Path) -> None:
+    home = claude_home(tmp_path)
+    manage(home, "install")
+    assert sorted(p.name for p in (home / ".claude").iterdir()) == ["settings.json"]
+
+
+def test_status_reports_each_state(tmp_path: Path) -> None:
+    home = claude_home(tmp_path)
+    assert manage(home, "status").stdout.startswith("claude: absent")
+    manage(home, "install")
+    assert manage(home, "status").stdout == "claude: installed\n"
+
+
+def test_install_with_no_name_touches_only_present_harnesses(tmp_path: Path) -> None:
+    (tmp_path / ".cline").mkdir()
+    assert manage(tmp_path, "install").stdout == ""
+    assert list((tmp_path / ".cline").iterdir()) == []
+
+
+def test_an_unknown_harness_is_a_usage_error(tmp_path: Path) -> None:
+    assert manage(tmp_path, "install", "cline").returncode == 2
+
+
+def test_install_is_refused_when_the_tool_is_not_linked(tmp_path: Path) -> None:
+    (tmp_path / ".claude").mkdir()
+    result = manage(tmp_path, "install")
+    assert result.returncode == 1
+    assert not (tmp_path / ".claude" / "settings.json").exists()
+
+
+def test_a_command_that_only_mentions_the_text_is_not_ours(tmp_path: Path) -> None:
+    foreign = {"matcher": "startup", "hooks": [
+        {"type": "command", "command": "echo agent-hooks run session-start --harness claude"},
+        {"type": "command", "command": "/x/wrapper agent-hooks run session-start"},
+    ]}
+    home = claude_home(tmp_path, {"hooks": {"SessionStart": [foreign]}})
+    manage(home, "install")
+    manage(home, "uninstall")
+    assert settings_of(home) == {"hooks": {"SessionStart": [foreign]}}
+
+
+def test_our_entry_in_a_group_with_other_hooks_is_removed_alone(tmp_path: Path) -> None:
+    home = claude_home(tmp_path, {})
+    manage(home, "install")
+    data = settings_of(home)
+    mine = data["hooks"]["SessionStart"][0]
+    mine["hooks"].append({"type": "command", "command": "echo keep"})
+    (home / ".claude" / "settings.json").write_text(json.dumps(data))
+    manage(home, "uninstall")
+    kept = settings_of(home)["hooks"]["SessionStart"][0]["hooks"]
+    assert kept == [{"type": "command", "command": "echo keep"}]
+
+
+@pytest.mark.parametrize("groups", [["text"], [1], [{"hooks": None}], [{"hooks": "x"}], [None]])
+def test_odd_session_start_items_are_refused_not_crashed(tmp_path: Path, groups: list) -> None:
+    home = claude_home(tmp_path, {"hooks": {"SessionStart": groups}})
+    path = home / ".claude" / "settings.json"
+    before = path.read_bytes()
+    for command in ("install", "uninstall"):
+        result = manage(home, command)
+        assert result.returncode == 1
+        assert "Traceback" not in result.stderr
+    assert path.read_bytes() == before
+
+
+def test_a_group_without_a_hooks_key_is_kept(tmp_path: Path) -> None:
+    bare = {"matcher": "startup"}
+    home = claude_home(tmp_path, {"hooks": {"SessionStart": [bare]}})
+    manage(home, "install")
+    manage(home, "uninstall")
+    assert settings_of(home) == {"hooks": {"SessionStart": [bare]}}
+
+
+def test_a_home_with_a_space_gets_a_working_command(tmp_path: Path) -> None:
+    spaced = tmp_path / "my home"
+    spaced.mkdir()
+    home = claude_home(spaced)
+    manage(home, "install")
+    command = settings_of(home)["hooks"]["SessionStart"][0]["hooks"][0]["command"]
+    assert command.startswith(f"'{home}/.local/bin/agent-hooks' run")
+    assert manage(home, "status").stdout == "claude: installed\n"
+
+
+def test_status_names_an_invalid_file_instead_of_printing_nothing(tmp_path: Path) -> None:
+    home = claude_home(tmp_path, None)
+    (home / ".claude" / "settings.json").write_text("{oops")
+    assert manage(home, "status").stdout.startswith("claude: refused (")
+
+
+def test_a_write_that_fails_is_refused_and_leaves_no_temporary_file(tmp_path: Path) -> None:
+    home = claude_home(tmp_path)
+    (home / ".claude").chmod(0o500)
+    try:
+        result = manage(home, "install")
+    finally:
+        (home / ".claude").chmod(0o700)
+    assert result.returncode == 1
+    assert "Traceback" not in result.stderr
+    assert sorted(p.name for p in (home / ".claude").iterdir()) == ["settings.json"]
+
+
+def test_a_hand_edited_timeout_reads_as_differs(tmp_path: Path) -> None:
+    home = claude_home(tmp_path, {})
+    manage(home, "install")
+    data = settings_of(home)
+    data["hooks"]["SessionStart"][0]["hooks"][0]["timeout"] = 99
+    (home / ".claude" / "settings.json").write_text(json.dumps(data))
+    assert manage(home, "status").stdout == "claude: differs\n"
+
+
+def test_status_of_a_named_harness_reports_only_that_one(tmp_path: Path) -> None:
+    assert manage(tmp_path, "status", "claude").stdout.startswith("claude: absent")
