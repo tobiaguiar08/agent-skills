@@ -503,6 +503,7 @@ def test_brief_waits_no_longer_than_the_deadline_for_the_lock(
 
 
 def load_tool():
+    sys.dont_write_bytecode = True  # a __pycache__ in bin/ would be linked by install.sh
     loader = importlib.machinery.SourceFileLoader("agent_memory", str(TOOL))
     module = importlib.util.module_from_spec(importlib.util.spec_from_loader("agent_memory", loader))
     loader.exec_module(module)
