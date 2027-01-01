@@ -105,10 +105,18 @@ Claude Code it adds one `SessionStart` entry to `~/.claude/settings.json`
 (matcher `startup|clear|compact`), keeps every other entry as it was, and
 refuses a file it cannot parse. Run it while no Claude Code session is
 changing its settings: the write is atomic, but a change made between the
-read and the write is lost. Other harnesses have no adapter: their hook
-contracts were not confirmed, and they keep the instruction in
-`AGENTS.md`. Add an adapter once one is in use and its contract is read
-in its docs.
+read and the write is lost.
+
+For the Cline CLI, `install` copies `hooks/cline/agent-hooks.ts` to
+`~/.cline/plugins/`. A symlinked plugin is not loaded (tried with CLI
+3.0.77), so re-run `install` after the file changes. It never touches a
+file there that it did not write. The plugin starts the sync when the
+session starts and hands the text to the model once. It does not apply to
+the VS Code or JetBrains extension.
+
+Other harnesses have no adapter: their hook contracts were not confirmed,
+and they keep the instruction in `AGENTS.md`. Add an adapter once one is
+in use and its contract is read in its docs.
 
 ## Dependencies
 
