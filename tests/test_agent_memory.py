@@ -325,3 +325,45 @@ def test_unknown_format_value_is_refused(run: Run, tmp_path: Path, number: str) 
 
 def test_impossible_date_is_refused(run: Run) -> None:
     assert run(*save("global/one.md", "--expires", "2027-13-45")).returncode == 1
+
+
+def test_index_lists_rules_before_state(run: Run, tmp_path: Path) -> None:
+    run("save", "global/a.md", "--type", "project", "--title", "Trial", "--summary", "s")
+    run("save", "global/b.md", "--type", "user", "--title", "Habit", "--summary", "s")
+    index = stored(tmp_path, "MEMORY.md")
+    assert index.index("## Rules") < index.index("[Habit]") < index.index("## State")
+    assert index.index("## State") < index.index("[Trial]")
+
+
+def test_state_line_carries_dates_not_today(run: Run, tmp_path: Path) -> None:
+    run(*save("global/a.md", "--kind", "state", "--expires", "2027-02-01"),
+        AGENT_MEMORY_TODAY="2027-01-05")
+    assert "(updated 2027-01-05, expires 2027-02-01)" in stored(tmp_path, "MEMORY.md")
+
+
+def test_rule_line_has_no_dates(run: Run, tmp_path: Path) -> None:
+    run(*save("global/a.md"))
+    assert "): s\n" in stored(tmp_path, "MEMORY.md")
+
+
+def test_format_1_facts_are_indexed_by_their_type(run: Run, tmp_path: Path) -> None:
+    push_fact(tmp_path, "global/old.md", FORMAT_1.format(type="project"))
+    run(*save("global/new.md"))
+    index = stored(tmp_path, "MEMORY.md")
+    assert "[Old](global/old.md): old (updated 2026-12-01)" in index
+    assert index.index("## Rules") < index.index("[global/new.md]") < index.index("[Old]")
+
+
+def test_kind_flag_moves_a_project_fact_to_rules(run: Run, tmp_path: Path) -> None:
+    run("save", "global/a.md", "--type", "project", "--title", "Fixed", "--summary", "s",
+        "--kind", "rule")
+    index = stored(tmp_path, "MEMORY.md")
+    assert "## Rules" in index
+    assert "## State" not in index
+
+
+def test_fact_without_kind_is_indexed_by_its_type(run: Run, tmp_path: Path) -> None:
+    text = FORMAT_1.format(type="project").replace("type:", "format: 2\ntype:")
+    push_fact(tmp_path, "global/odd.md", text)
+    run(*save("global/new.md"))
+    assert "## State" in stored(tmp_path, "MEMORY.md")

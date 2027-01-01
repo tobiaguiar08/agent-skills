@@ -138,7 +138,8 @@ def blob_id(content: str) -> str:
 
 
 FORMAT = 2
-KINDS = ("rule", "state")
+SECTIONS = {"rule": "## Rules", "state": "## State (dated, check before relying on it)"}
+KINDS = tuple(SECTIONS)
 # Frontmatter keys in the order they are written.
 KEYS = ("format", "type", "kind", "created", "updated", "expires", "summary")
 IGNORED_FOR_EQUALITY = ("format", "updated", "date")  # a later save alone is not a change
@@ -210,7 +211,10 @@ def fields_of(path: str, content: str) -> dict[str, str]:
             "created": fields.get("date", ""),
             "updated": fields.get("date", ""),
         }
-    return {key: value for key, value in fields.items() if value}
+    fields = {key: value for key, value in fields.items() if value}
+    if fields.get("kind") not in KINDS:
+        fields["kind"] = default_kind(fields.get("type"))
+    return fields
 
 
 def same_fact(path: str, old: str, new: str) -> bool:
@@ -224,20 +228,36 @@ def same_fact(path: str, old: str, new: str) -> bool:
     return essence(old) == essence(new)
 
 
-def index_line(path: str, content: str) -> str:
-    fields, title, _ = parse(path, content)
-    return f"- [{title}]({path}): {fields['summary']}"
+def index_entry(path: str, content: str) -> tuple[str, str]:
+    """The kind of a fact and its line in the index.
+
+    A state line carries its dates as written, never a word derived from
+    today's date: the index must be the same text on any day.
+    """
+    fields = fields_of(path, content)
+    title = parse(path, content)[1]
+    line = f"- [{title}]({path}): {fields['summary']}"
+    if fields["kind"] == "state":
+        dates = [f"updated {fields['updated']}"] if fields.get("updated") else []
+        dates += [f"expires {fields['expires']}"] if fields.get("expires") else []
+        line += f" ({', '.join(dates)})" if dates else ""
+    return fields["kind"], line
 
 
 def build_index(head: str | None, changes: Changes) -> str:
     listed = git("ls-tree", "-r", "--name-only", head).stdout.split("\n") if head else []
     facts = {path: None for path in listed if FACT.fullmatch(path)} | changes
-    lines = [
-        index_line(path, content)
+    entries = [
+        index_entry(path, content)
         for path in sorted(facts)
         if (content := facts[path] if path in changes else show(head, path)) is not None
     ]
-    text = "\n".join(["# Memory index", "", *lines]) + "\n"
+    lines = ["# Memory index"]
+    for kind, heading in SECTIONS.items():
+        section = [line for entry_kind, line in entries if entry_kind == kind]
+        if section:
+            lines += ["", heading, *section]
+    text = "\n".join(lines) + "\n"
     old = (show(head, INDEX) or "").count("\n")
     if text.count("\n") >= INDEX_LIMIT and text.count("\n") > old:
         raise Failure(f"{INDEX} would reach {INDEX_LIMIT} lines; drop or merge facts first")
