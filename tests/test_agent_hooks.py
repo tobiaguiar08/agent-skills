@@ -293,12 +293,12 @@ def test_install_replaces_its_own_entry_when_the_command_differs(tmp_path: Path)
     command = "/old/agent-hooks run session-start --harness claude --deadline 3"
     old = {"matcher": "startup", "hooks": [{"type": "command", "command": command}]}
     home = claude_home(tmp_path, {"hooks": {"SessionStart": [old]}})
-    assert "differs" in manage(home, "status").stdout
+    assert "differs" in manage(home, "status", "claude").stdout
     manage(home, "install")
     groups = settings_of(home)["hooks"]["SessionStart"]
     assert len(groups) == 1
     assert groups[0]["matcher"] == "startup|clear|compact"
-    assert manage(home, "status").stdout == "claude: installed\n"
+    assert manage(home, "status", "claude").stdout == "claude: installed\n"
 
 
 def test_invalid_json_is_refused_and_left_byte_identical(tmp_path: Path) -> None:
@@ -358,19 +358,21 @@ def test_install_leaves_no_temporary_file(tmp_path: Path) -> None:
 
 def test_status_reports_each_state(tmp_path: Path) -> None:
     home = claude_home(tmp_path)
-    assert manage(home, "status").stdout.startswith("claude: absent")
+    assert manage(home, "status", "claude").stdout.startswith("claude: absent")
     manage(home, "install")
-    assert manage(home, "status").stdout == "claude: installed\n"
+    assert manage(home, "status", "claude").stdout == "claude: installed\n"
 
 
-def test_install_with_no_name_touches_only_present_harnesses(tmp_path: Path) -> None:
-    (tmp_path / ".cline").mkdir()
-    assert manage(tmp_path, "install").stdout == ""
-    assert list((tmp_path / ".cline").iterdir()) == []
+def test_install_with_no_name_skips_a_harness_that_is_not_present(tmp_path: Path) -> None:
+    home = claude_home(tmp_path)
+    result = manage(home, "install")
+    assert result.stdout.startswith("claude: installed")
+    assert "cline" not in result.stdout
+    assert not (home / ".cline").exists()
 
 
 def test_an_unknown_harness_is_a_usage_error(tmp_path: Path) -> None:
-    assert manage(tmp_path, "install", "cline").returncode == 2
+    assert manage(tmp_path, "install", "codex").returncode == 2
 
 
 def test_install_is_refused_when_the_tool_is_not_linked(tmp_path: Path) -> None:
@@ -430,7 +432,7 @@ def test_a_home_with_a_space_gets_a_working_command(tmp_path: Path) -> None:
     manage(home, "install")
     command = settings_of(home)["hooks"]["SessionStart"][0]["hooks"][0]["command"]
     assert command.startswith(f"'{home}/.local/bin/agent-hooks' run")
-    assert manage(home, "status").stdout == "claude: installed\n"
+    assert manage(home, "status", "claude").stdout == "claude: installed\n"
 
 
 def test_status_names_an_invalid_file_instead_of_printing_nothing(tmp_path: Path) -> None:
@@ -457,8 +459,133 @@ def test_a_hand_edited_timeout_reads_as_differs(tmp_path: Path) -> None:
     data = settings_of(home)
     data["hooks"]["SessionStart"][0]["hooks"][0]["timeout"] = 99
     (home / ".claude" / "settings.json").write_text(json.dumps(data))
-    assert manage(home, "status").stdout == "claude: differs\n"
+    assert manage(home, "status", "claude").stdout == "claude: differs\n"
 
 
 def test_status_of_a_named_harness_reports_only_that_one(tmp_path: Path) -> None:
     assert manage(tmp_path, "status", "claude").stdout.startswith("claude: absent")
+
+
+PLUGIN = Path(__file__).resolve().parents[1] / "hooks" / "cline" / "agent-hooks.ts"
+
+
+def cline_home(tmp_path: Path) -> Path:
+    (tmp_path / ".cline").mkdir()
+    return tmp_path
+
+
+def installed_plugin(home: Path) -> Path:
+    return home / ".cline" / "plugins" / "agent-hooks.ts"
+
+
+def test_cline_install_copies_the_plugin(tmp_path: Path) -> None:
+    home = cline_home(tmp_path)
+    assert manage(home, "install", "cline").returncode == 0
+    assert installed_plugin(home).read_text() == PLUGIN.read_text()
+    assert not installed_plugin(home).is_symlink()
+
+
+def test_cline_install_twice_reports_installed_and_keeps_the_file(tmp_path: Path) -> None:
+    home = cline_home(tmp_path)
+    manage(home, "install", "cline")
+    before = installed_plugin(home).stat().st_mtime_ns
+    again = manage(home, "install", "cline")
+    assert "already installed" in again.stdout
+    assert installed_plugin(home).stat().st_mtime_ns == before
+    assert manage(home, "status", "cline").stdout == "cline: installed\n"
+
+
+def test_cline_install_updates_an_older_copy_of_its_own(tmp_path: Path) -> None:
+    home = cline_home(tmp_path)
+    manage(home, "install", "cline")
+    installed_plugin(home).write_text(PLUGIN.read_text() + "// old\n")
+    assert manage(home, "status", "cline").stdout == "cline: differs\n"
+    manage(home, "install", "cline")
+    assert installed_plugin(home).read_text() == PLUGIN.read_text()
+
+
+def test_cline_install_refuses_a_file_it_did_not_write(tmp_path: Path) -> None:
+    home = cline_home(tmp_path)
+    installed_plugin(home).parent.mkdir()
+    installed_plugin(home).write_text("// mine\n")
+    result = manage(home, "install", "cline")
+    assert result.returncode == 1
+    assert installed_plugin(home).read_text() == "// mine\n"
+
+
+def test_cline_install_refuses_a_symlink_at_the_path(tmp_path: Path) -> None:
+    home = cline_home(tmp_path)
+    installed_plugin(home).parent.mkdir()
+    installed_plugin(home).symlink_to(PLUGIN)
+    assert manage(home, "install", "cline").returncode == 1
+    assert installed_plugin(home).is_symlink()
+
+
+def test_cline_uninstall_removes_only_its_own_file(tmp_path: Path) -> None:
+    home = cline_home(tmp_path)
+    manage(home, "install", "cline")
+    other = installed_plugin(home).parent / "other.ts"
+    other.write_text("x")
+    manage(home, "uninstall", "cline")
+    assert not installed_plugin(home).exists()
+    assert other.read_text() == "x"
+
+
+def test_cline_uninstall_leaves_a_file_it_did_not_write(tmp_path: Path) -> None:
+    home = cline_home(tmp_path)
+    installed_plugin(home).parent.mkdir()
+    installed_plugin(home).write_text("// mine\n")
+    assert manage(home, "uninstall", "cline").returncode == 1
+    assert installed_plugin(home).read_text() == "// mine\n"
+
+
+def test_cline_absent_creates_nothing(tmp_path: Path) -> None:
+    assert manage(tmp_path, "install", "cline").returncode == 0
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_install_with_no_name_installs_every_present_harness(tmp_path: Path) -> None:
+    home = claude_home(cline_home(tmp_path))
+    result = manage(home, "install")
+    assert result.returncode == 0
+    assert installed_plugin(home).exists()
+    assert "SessionStart" in settings_of(home)["hooks"]
+
+
+def test_the_plugin_source_starts_with_the_marker() -> None:
+    assert PLUGIN.read_text().startswith("// agent-hooks plugin for the Cline CLI")
+
+
+def test_cline_install_refuses_when_plugins_is_a_file(tmp_path: Path) -> None:
+    home = cline_home(tmp_path)
+    (home / ".cline" / "plugins").write_text("x")
+    result = manage(home, "install", "cline")
+    assert result.returncode == 1
+    assert "Traceback" not in result.stderr
+
+
+def test_cline_status_names_a_file_that_is_not_ours(tmp_path: Path) -> None:
+    home = cline_home(tmp_path)
+    installed_plugin(home).parent.mkdir()
+    installed_plugin(home).write_text("// mine\n")
+    assert manage(home, "status", "cline").stdout.startswith("cline: refused (")
+
+
+def test_cline_uninstall_without_a_plugins_directory_is_a_no_op(tmp_path: Path) -> None:
+    home = cline_home(tmp_path)
+    result = manage(home, "uninstall", "cline")
+    assert (result.returncode, result.stdout) == (0, "cline: nothing to remove\n")
+
+
+def test_cline_dangling_symlink_is_refused(tmp_path: Path) -> None:
+    home = cline_home(tmp_path)
+    installed_plugin(home).parent.mkdir()
+    installed_plugin(home).symlink_to(tmp_path / "gone.ts")
+    assert manage(home, "install", "cline").returncode == 1
+    assert installed_plugin(home).is_symlink()
+
+
+def test_unnamed_status_lists_every_harness(tmp_path: Path) -> None:
+    home = claude_home(cline_home(tmp_path))
+    manage(home, "install")
+    assert manage(home, "status").stdout == "claude: installed\ncline: installed\n"

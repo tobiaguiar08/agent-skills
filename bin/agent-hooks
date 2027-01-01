@@ -324,7 +324,96 @@ class Claude:
         return f"removed from {self.settings}"
 
 
-ADAPTERS = {adapter.name: adapter for adapter in (Claude(),)}
+class Cline:
+    """Cline CLI: a plugin file in ~/.cline/plugins/.
+
+    A symlinked plugin is not loaded (tried with CLI 3.0.77), so install copies
+    the file from hooks/cline/. The copy starts with a marker line; a file
+    without it is not ours and is never touched. Plugins only apply to the CLI
+    and SDK, not to the VS Code or JetBrains extension.
+    """
+
+    name = "cline"
+    marker = "// agent-hooks plugin for the Cline CLI"
+
+    @property
+    def directory(self) -> Path:
+        return Path.home() / ".cline"
+
+    @property
+    def target(self) -> Path:
+        return self.directory / "plugins" / "agent-hooks.ts"
+
+    @property
+    def source(self) -> Path:
+        return HERE.parent / "hooks" / "cline" / "agent-hooks.ts"
+
+    def present(self) -> bool:
+        return self.directory.is_dir()
+
+    def read_target(self) -> str | None:
+        """The installed text, None when there is none, Refused when it is not ours."""
+        if not (self.target.exists() or self.target.is_symlink()):
+            return None
+        try:
+            text = self.target.read_text(encoding="utf-8")
+        except (OSError, UnicodeError) as error:
+            raise Refused(f"cannot read {self.target}; nothing changed") from error
+        if self.target.is_symlink() or not text.startswith(self.marker):
+            raise Refused(f"{self.target} exists and was not written by agent-hooks; nothing changed")
+        return text
+
+    def wanted(self) -> str:
+        try:
+            return self.source.read_text(encoding="utf-8")
+        except OSError as error:
+            raise Refused(f"cannot read {self.source} ({error.strerror})") from error
+
+    def status(self) -> str:
+        if not self.present():
+            return "absent (~/.cline not found)"
+        try:
+            text = self.read_target()
+            if text is None:
+                return f"absent (no plugin in {self.target.parent})"
+            return "installed" if text == self.wanted() else "differs"
+        except Refused as refusal:
+            return f"refused ({refusal})"
+
+    def install(self) -> str:
+        if not self.present():
+            return "absent (~/.cline not found), nothing created"
+        current, wanted = self.read_target(), self.wanted()
+        if current == wanted:
+            return "already installed, nothing changed"
+        name = None
+        try:
+            self.target.parent.mkdir(exist_ok=True)
+            handle, name = tempfile.mkstemp(dir=self.target.parent, prefix=".agent-hooks-")
+            with os.fdopen(handle, "w", encoding="utf-8") as out:
+                out.write(wanted)
+                out.flush()
+                os.fsync(out.fileno())
+            os.chmod(name, 0o644)
+            os.replace(name, self.target)
+        except OSError as error:
+            if name:
+                with contextlib.suppress(OSError):
+                    os.unlink(name)
+            raise Refused(f"cannot write {self.target} ({error.strerror}); nothing changed") from error
+        return f"installed {self.target}"
+
+    def uninstall(self) -> str:
+        if not self.present() or self.read_target() is None:
+            return "nothing to remove"
+        try:
+            self.target.unlink()
+        except OSError as error:
+            raise Refused(f"cannot remove {self.target} ({error.strerror}); nothing changed") from error
+        return f"removed {self.target}"
+
+
+ADAPTERS = {adapter.name: adapter for adapter in (Claude(), Cline())}
 
 
 def manage(args: argparse.Namespace) -> int:
