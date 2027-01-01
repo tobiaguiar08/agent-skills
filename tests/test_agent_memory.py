@@ -208,3 +208,8 @@ def test_reinstall_with_relative_url(run: Run, env: dict[str, str], tmp_path: Pa
         env={**env, "AGENT_MEMORY_DIR": str(tmp_path / "a")},
     )
     assert result.returncode == 0
+
+
+def test_index_keeps_whole_summary(run: Run, tmp_path: Path) -> None:
+    run("save", "global/one.md", "--type", "user", "--title", "t", "--summary", "a\u2028b: c")
+    assert "(global/one.md): a\u2028b: c\n" in origin(tmp_path, "show", "main:MEMORY.md")

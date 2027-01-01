@@ -137,12 +137,37 @@ def blob_id(content: str) -> str:
     return git("hash-object", "--stdin", stdin=content).stdout.strip()
 
 
+KEYS = ("type", "date", "summary")  # frontmatter keys, in the order they are written
+FRONTMATTER = re.compile(r"\A---\n((?:[^\n]*\n)*?)---\n")
+
+
+def parse(path: str, content: str) -> tuple[dict[str, str], str, str]:
+    """Split a fact into its frontmatter fields, its title and its body."""
+    problem = Failure(f"{path}: needs a 'summary:' field and a '# title' line")
+    front = FRONTMATTER.match(content)
+    if not front:
+        raise problem
+    fields: dict[str, str] = {}
+    for line in front[1].split("\n"):  # not splitlines(): a summary may hold U+2028
+        key, separator, value = line.partition(": ")
+        if separator:
+            fields.setdefault(key, value)  # the first duplicate wins
+    text = content[front.end() :]
+    title = re.search(r"^# (.+)$", text, re.MULTILINE)
+    if not title or not fields.get("summary"):
+        raise problem
+    return fields, title[1], text[title.end() :].strip()
+
+
+def render(fields: dict[str, str], title: str, body: str) -> str:
+    """Write a new fact. Keys outside KEYS are not written; values must be one line."""
+    lines = [f"{key}: {fields[key]}" for key in KEYS if key in fields]
+    return "---\n" + "\n".join(lines) + f"\n---\n\n# {title}\n\n{body}\n"
+
+
 def index_line(path: str, content: str) -> str:
-    summary = re.search(r"\A---\n(?:.*\n)*?summary: (.+)\n(?:.*\n)*?---\n", content)
-    title = re.search(r"^# (.+)$", content, re.MULTILINE)
-    if not summary or not title:
-        raise Failure(f"{path}: needs a 'summary:' field and a '# title' line")
-    return f"- [{title[1]}]({path}): {summary[1]}"
+    fields, title, _ = parse(path, content)
+    return f"- [{title}]({path}): {fields['summary']}"
 
 
 def build_index(head: str | None, changes: Changes) -> str:
@@ -234,10 +259,8 @@ def save(args: argparse.Namespace) -> None:
     for name in ("title", "summary"):
         if not getattr(args, name).strip() or "\n" in getattr(args, name):
             raise Failure(f"--{name} must be one non-empty line")
-    content = (
-        f"---\ntype: {args.type}\ndate: {datetime.date.today()}\n"
-        f"summary: {args.summary}\n---\n\n# {args.title}\n\n{body}\n"
-    )
+    fields = {"type": args.type, "date": str(datetime.date.today()), "summary": args.summary}
+    content = render(fields, args.title, body)
     if SECRET.search(content):
         raise Failure("this looks like it holds a credential; not saved")
 
