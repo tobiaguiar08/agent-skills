@@ -1,0 +1,185 @@
+#!/usr/bin/env python3
+"""Run the commands behind a session event and print their text.
+
+    harness event -> adapter -> agent-hooks run EVENT -> hook table -> command
+
+The hook table is data: a neutral event name and the commands it runs. An
+adapter maps one harness's event to that name. A new hook is one table row.
+
+`run` exits 0 and prints plain text, because a hook must not fail a session.
+A hook that fails or runs out of time becomes one line of text. Exit 2 is a
+usage error, including a hook table that cannot be read.
+"""
+
+import argparse
+import contextlib
+import dataclasses
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+from collections.abc import Callable, Sequence
+from pathlib import Path
+from typing import NoReturn
+
+HERE = Path(__file__).resolve().parent
+# Each command gets less time than the dispatcher has left, so it can say why
+# it stopped before the dispatcher kills it.
+CHILD_MARGIN = 2.0
+REAP = 0.5  # seconds to collect a killed hook's output before giving up on it
+
+
+@dataclasses.dataclass(frozen=True)
+class Hook:
+    name: str
+    argv: tuple[str, ...]  # {deadline} and {max_chars} are filled in
+
+
+# Events today: session-start. Add a name when a hook needs one.
+HOOKS: dict[str, list[Hook]] = {
+    "session-start": [
+        Hook(
+            "memory",
+            ("agent-memory", "brief", "--deadline", "{deadline}", "--max-chars", "{max_chars}"),
+        ),
+    ],
+}
+
+
+def usage_error(message: str) -> NoReturn:
+    print(f"agent-hooks: {message}", file=sys.stderr)
+    raise SystemExit(2)
+
+
+def load_table(path: str | None) -> dict[str, list[Hook]]:
+    """The built-in table, or the JSON file given with --table (for tests)."""
+    if path is None:
+        return HOOKS
+    try:
+        raw = json.loads(Path(path).read_text(encoding="utf-8"))
+        table = {
+            event: [Hook(str(item["name"]), tuple(map(str, item["argv"]))) for item in items]
+            for event, items in raw.items()
+        }
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+        usage_error(f"cannot read the hook table {path}: {error}")
+    if any(not hook.argv for hooks in table.values() for hook in hooks):
+        usage_error(f"a hook in {path} has an empty argv")
+    return table
+
+
+def command_path(word: str) -> str:
+    """A name with a slash is used as is; a bare name is looked up next to this file.
+
+    Not through PATH: whether ~/.local/bin is on PATH inside a hook is not known.
+    """
+    return word if "/" in word else str(HERE / word)
+
+
+def kill_group(pid: int) -> None:
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(pid, signal.SIGKILL)
+
+
+def failed(hook: Hook, reason: str) -> str:
+    return f"agent-hooks: {hook.name} failed: {reason}\n"
+
+
+def run_hook(hook: Hook, max_chars: int, end: float) -> str:
+    """The text of one hook, or one line saying why there is none."""
+    left = end - time.monotonic()
+    if left <= 0:
+        return failed(hook, "skipped, out of time")
+    values = {"deadline": f"{max(left - CHILD_MARGIN, left / 2):.1f}", "max_chars": str(max_chars)}
+    try:
+        argv = [command_path(hook.argv[0]), *(word.format(**values) for word in hook.argv[1:])]
+    except (KeyError, IndexError, ValueError) as error:
+        return failed(hook, f"bad argument template ({error!r})")
+    try:
+        # Own process group and no stdin: harnesses pipe JSON to the hook, and
+        # a child of the command (git, ssh) must not outlive the deadline.
+        process = subprocess.Popen(
+            argv,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            start_new_session=True,
+        )
+    except OSError as error:
+        return failed(hook, str(error.strerror or error))
+    try:
+        out, err = process.communicate(timeout=left)
+    except subprocess.TimeoutExpired:
+        kill_group(process.pid)  # before the reap, while the group id is still ours
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            process.communicate(timeout=REAP)  # a daemon that left the group may hold the pipes
+        return failed(hook, "timed out")
+    if process.returncode:
+        first = " ".join(err.decode("utf-8", "replace").split())[:120]
+        return failed(hook, f"exit {process.returncode} {first}".rstrip())
+    return out.decode("utf-8", "replace")
+
+
+def cut(text: str, limit: int) -> str:
+    """Whole lines within limit characters; the last line says it was cut.
+
+    When even the notice does not fit, the notice is dropped and the text is
+    cut at the limit.
+    """
+    if len(text) <= limit:
+        return text
+    footer = f"agent-hooks: output cut at {limit} characters\n"
+    if len(footer) >= limit:
+        return text[:limit]
+    kept = ""
+    for line in text.split("\n"):
+        if len(kept) + len(line) + 1 + len(footer) > limit:
+            break
+        kept += line + "\n"
+    return kept + footer
+
+
+def run(args: argparse.Namespace) -> int:
+    table = load_table(args.table)
+    if args.event not in table:
+        print(f"agent-hooks: unknown event {args.event}", file=sys.stderr)
+        return 2
+    end = time.monotonic() + args.deadline
+    parts = [run_hook(hook, args.max_chars, end) for hook in table[args.event]]
+    text = "".join(part if part.endswith("\n") or not part else part + "\n" for part in parts)
+    with contextlib.suppress(BrokenPipeError):
+        sys.stdout.write(cut(text, args.max_chars))
+        sys.stdout.flush()
+    return 0
+
+
+def positive(kind: Callable[[str], float]) -> Callable[[str], float]:
+    def parse_number(value: str) -> float:
+        number = kind(value)
+        if not number > 0:  # also refuses NaN
+            raise argparse.ArgumentTypeError("must be greater than 0")
+        return number
+
+    return parse_number
+
+
+def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(prog="agent-hooks", description=__doc__.splitlines()[0])
+    commands = parser.add_subparsers(dest="command", required=True)
+    runner = commands.add_parser("run", help="print the text of an event's hooks")
+    runner.add_argument("event")
+    runner.add_argument("--harness", default="unknown", help="who asks, for the record")
+    runner.add_argument("--deadline", type=positive(float), default=10, help="seconds for all hooks")
+    runner.add_argument("--max-chars", type=positive(int), default=9000, help="longest text printed")
+    runner.add_argument("--table", help="JSON hook table instead of the built-in one (tests)")
+    return parser.parse_args(argv)
+
+
+def main() -> int:
+    return run(parse_args())
+
+
+if __name__ == "__main__":
+    sys.exit(main())
