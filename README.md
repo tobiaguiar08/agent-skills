@@ -14,6 +14,7 @@ them.
 | `agents/<name>.md` | Subagent definitions (Claude Code) |
 | `commands/<name>.md` | Slash commands (Claude Code) |
 | `bin/agent-memory` | Shared memory for all agents, safe for parallel writers |
+| `bin/agent-hooks` | Runs the commands behind a session event; installs them into a harness |
 | `install.sh` | Links everything into each supported agent |
 
 ## Install
@@ -86,6 +87,28 @@ change is built on the origin's head and pushed before the local copy
 moves, and `MEMORY.md` is generated, never merged. Two different files
 stating the same fact are not detected. Needs Linux, macOS or WSL,
 Python 3.11 and `~/.local/bin` on `PATH`.
+
+## Session hook
+
+`agent-hooks run session-start` runs `agent-memory brief` and prints its
+text, so a session starts with the memory synchronised and its index in
+context. The commands behind an event are one table in `bin/agent-hooks`.
+It always exits 0, bounds its time and output, and turns a failing hook
+into one line of text.
+
+    agent-hooks status
+    agent-hooks install claude
+    agent-hooks uninstall claude
+
+`install` is a separate command and `install.sh` never calls it. For
+Claude Code it adds one `SessionStart` entry to `~/.claude/settings.json`
+(matcher `startup|clear|compact`), keeps every other entry as it was, and
+refuses a file it cannot parse. Run it while no Claude Code session is
+changing its settings: the write is atomic, but a change made between the
+read and the write is lost. Other harnesses have no adapter: their hook
+contracts were not confirmed, and they keep the instruction in
+`AGENTS.md`. Add an adapter once one is in use and its contract is read
+in its docs.
 
 ## Dependencies
 
