@@ -213,3 +213,115 @@ def test_reinstall_with_relative_url(run: Run, env: dict[str, str], tmp_path: Pa
 def test_index_keeps_whole_summary(run: Run, tmp_path: Path) -> None:
     run("save", "global/one.md", "--type", "user", "--title", "t", "--summary", "a\u2028b: c")
     assert "(global/one.md): a\u2028b: c\n" in origin(tmp_path, "show", "main:MEMORY.md")
+
+
+def stored(tmp_path: Path, path: str = "global/one.md") -> str:
+    return origin(tmp_path, "show", f"main:{path}")
+
+
+def push_fact(tmp_path: Path, path: str, text: str) -> None:
+    """Commit a hand-written fact straight to origin, as another tool would."""
+    work = tmp_path / "hand"
+    subprocess.run(["git", "clone", "-q", tmp_path / "origin", work], check=True)
+    (work / path).parent.mkdir(parents=True, exist_ok=True)
+    (work / path).write_text(text)
+    git = ["git", "-C", work, "-c", "user.name=t", "-c", "user.email=t@example.com"]
+    subprocess.run([*git, "add", "-A"], check=True)
+    subprocess.run([*git, "commit", "-q", "-m", "hand"], check=True)
+    subprocess.run([*git, "push", "-q", "origin", "HEAD:main"], check=True)
+    shutil.rmtree(work)
+
+
+FORMAT_1 = "---\ntype: {type}\ndate: 2026-12-01\nsummary: old\n---\n\n# Old\n\nbody\n"
+
+
+def test_new_fact_has_format_and_dates(run: Run, tmp_path: Path) -> None:
+    run(*save("global/one.md"), AGENT_MEMORY_TODAY="2027-01-05")
+    text = stored(tmp_path)
+    assert "format: 2\n" in text
+    assert "created: 2027-01-05\nupdated: 2027-01-05\n" in text
+
+
+def test_second_save_keeps_created_and_moves_updated(run: Run, tmp_path: Path) -> None:
+    run(*save("global/one.md"), AGENT_MEMORY_TODAY="2027-01-05")
+    base = version(run, "global/one.md")
+    run(*save("global/one.md", "--base", base), stdin="new", AGENT_MEMORY_TODAY="2027-01-09")
+    assert "created: 2027-01-05\nupdated: 2027-01-09\n" in stored(tmp_path)
+
+
+def test_same_text_on_a_later_day_is_unchanged(run: Run) -> None:
+    run(*save("global/one.md"), AGENT_MEMORY_TODAY="2027-01-05")
+    later = run(*save("global/one.md"), AGENT_MEMORY_TODAY="2027-01-09")
+    assert later.stdout.startswith("unchanged")
+
+
+@pytest.mark.parametrize(("kind", "expected"), [("project", "state"), ("feedback", "rule")])
+def test_kind_follows_type_of_a_format_1_fact(
+    run: Run, tmp_path: Path, kind: str, expected: str
+) -> None:
+    push_fact(tmp_path, "global/old.md", FORMAT_1.format(type=kind))
+    run("sync")
+    base = version(run, "global/old.md")
+    run("save", "global/old.md", "--type", kind, "--title", "Old", "--summary", "old",
+        "--base", base, stdin="changed")
+    text = stored(tmp_path, "global/old.md")
+    assert f"kind: {expected}\n" in text
+    assert "created: 2026-12-01\n" in text
+
+
+def test_format_1_fact_saved_again_is_unchanged(run: Run, tmp_path: Path) -> None:
+    push_fact(tmp_path, "global/old.md", FORMAT_1.format(type="user"))
+    result = run("save", "global/old.md", "--type", "user", "--title", "Old", "--summary", "old",
+                 stdin="body")
+    assert result.stdout.startswith("unchanged")
+
+
+def test_kind_flag_overrides_type(run: Run, tmp_path: Path) -> None:
+    run("save", "global/one.md", "--type", "project", "--title", "t", "--summary", "s",
+        "--kind", "rule")
+    assert "kind: rule\n" in stored(tmp_path)
+
+
+def test_expires_is_kept_and_cleared(run: Run, tmp_path: Path) -> None:
+    run(*save("global/one.md", "--expires", "2027-02-01"))
+    base = version(run, "global/one.md")
+    run(*save("global/one.md", "--base", base), stdin="second")
+    assert "expires: 2027-02-01\n" in stored(tmp_path)
+    base = version(run, "global/one.md")
+    run(*save("global/one.md", "--base", base, "--expires", "none"), stdin="second")
+    assert "expires" not in stored(tmp_path)
+
+
+def test_bad_expires_is_refused(run: Run) -> None:
+    assert run(*save("global/one.md", "--expires", "soon")).returncode == 1
+
+
+def test_newer_format_is_refused(run: Run, tmp_path: Path) -> None:
+    future = FORMAT_1.format(type="user").replace("type:", "format: 3\ntype:")
+    push_fact(tmp_path, "global/new.md", future)
+    run("sync")
+    base = version(run, "global/new.md")
+    args = ("save", "global/new.md", "--type", "user", "--title", "Old", "--summary", "x")
+    assert run(*args, "--base", base).returncode == 1
+    assert run("remove", "global/new.md", "--base", base).returncode == 1
+
+
+def test_malformed_fact_can_still_be_removed(run: Run, tmp_path: Path) -> None:
+    push_fact(tmp_path, "global/bad.md", "no frontmatter\n")
+    run("sync")
+    result = run("remove", "global/bad.md", "--base", version(run, "global/bad.md"))
+    assert result.returncode == 0
+
+
+@pytest.mark.parametrize("number", ["x", "0", "\u00b2"])
+def test_unknown_format_value_is_refused(run: Run, tmp_path: Path, number: str) -> None:
+    text = FORMAT_1.format(type="user").replace("type:", f"format: {number}\ntype:")
+    push_fact(tmp_path, "global/odd.md", text)
+    run("sync")
+    base = version(run, "global/odd.md")
+    args = ("save", "global/odd.md", "--type", "user", "--title", "Old", "--summary", "x")
+    assert run(*args, "--base", base).returncode == 1
+
+
+def test_impossible_date_is_refused(run: Run) -> None:
+    assert run(*save("global/one.md", "--expires", "2027-13-45")).returncode == 1

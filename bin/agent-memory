@@ -137,7 +137,11 @@ def blob_id(content: str) -> str:
     return git("hash-object", "--stdin", stdin=content).stdout.strip()
 
 
-KEYS = ("type", "date", "summary")  # frontmatter keys, in the order they are written
+FORMAT = 2
+KINDS = ("rule", "state")
+# Frontmatter keys in the order they are written.
+KEYS = ("format", "type", "kind", "created", "updated", "expires", "summary")
+IGNORED_FOR_EQUALITY = ("format", "updated", "date")  # a later save alone is not a change
 FRONTMATTER = re.compile(r"\A---\n((?:[^\n]*\n)*?)---\n")
 
 
@@ -163,6 +167,61 @@ def render(fields: dict[str, str], title: str, body: str) -> str:
     """Write a new fact. Keys outside KEYS are not written; values must be one line."""
     lines = [f"{key}: {fields[key]}" for key in KEYS if key in fields]
     return "---\n" + "\n".join(lines) + f"\n---\n\n# {title}\n\n{body}\n"
+
+
+def today() -> str:
+    """The date a save is stamped with; AGENT_MEMORY_TODAY lets tests set it."""
+    return os.environ.get("AGENT_MEMORY_TODAY") or str(datetime.date.today())
+
+
+def default_kind(type_: str | None) -> str:
+    return "state" if type_ == "project" else "rule"
+
+
+def check_format(path: str, content: str) -> None:
+    """Refuse a fact written in a format this tool does not know."""
+    front = FRONTMATTER.match(content)
+    match = re.search(r"^format: (.*)$", front[1], re.MULTILINE) if front else None
+    number = match[1] if match else "1"
+    if not re.fullmatch(r"[0-9]+", number) or not 1 <= int(number) <= FORMAT:
+        raise Failure(f"{path}: written by a newer agent-memory; update agent-skills")
+
+
+def valid_date(value: str) -> bool:
+    try:
+        datetime.date.fromisoformat(value)
+    except ValueError:
+        return False
+    return bool(re.fullmatch(r"\d{4}-\d{2}-\d{2}", value))
+
+
+def fields_of(path: str, content: str) -> dict[str, str]:
+    """A fact's fields in format 2, whichever format is stored.
+
+    Format 1 has no format key: its date is both created and updated, and
+    its kind follows from its type.
+    """
+    check_format(path, content)
+    fields = parse(path, content)[0]
+    if fields.get("format", "1") == "1":
+        fields = {
+            **fields,
+            "kind": default_kind(fields.get("type")),
+            "created": fields.get("date", ""),
+            "updated": fields.get("date", ""),
+        }
+    return {key: value for key, value in fields.items() if value}
+
+
+def same_fact(path: str, old: str, new: str) -> bool:
+    """Equal in everything but the format and the date of the last save."""
+    def essence(content: str) -> tuple[dict[str, str], str, str]:
+        fields = fields_of(path, content)
+        kept = {key: value for key, value in fields.items() if key not in IGNORED_FOR_EQUALITY}
+        _, title, body = parse(path, content)
+        return kept, title, body
+
+    return essence(old) == essence(new)
 
 
 def index_line(path: str, content: str) -> str:
@@ -246,10 +305,6 @@ def check_base(path: str, current: str, base: str | None) -> None:
         raise Failure(f"{path} changed; read it again and redo the edit", 3)
 
 
-def undated(content: str) -> str:
-    return re.sub(r"^date: .*\n", "", content, count=1, flags=re.MULTILINE)
-
-
 def save(args: argparse.Namespace) -> None:
     body = args.body.strip()
     if body.partition("\n")[0] == f"# {args.title}":
@@ -259,14 +314,28 @@ def save(args: argparse.Namespace) -> None:
     for name in ("title", "summary"):
         if not getattr(args, name).strip() or "\n" in getattr(args, name):
             raise Failure(f"--{name} must be one non-empty line")
-    fields = {"type": args.type, "date": str(datetime.date.today()), "summary": args.summary}
-    content = render(fields, args.title, body)
-    if SECRET.search(content):
+    if args.expires not in (None, "none") and not valid_date(args.expires):
+        raise Failure("--expires takes YYYY-MM-DD or none")
+    if SECRET.search(f"{args.title}\n{args.summary}\n{body}"):
         raise Failure("this looks like it holds a credential; not saved")
 
     def plan(head: str | None) -> Changes:
         current = show(head, args.path)
-        if current is not None and undated(current) == undated(content):
+        stored = fields_of(args.path, current) if current is not None else {}
+        stamp = today()
+        fields = {
+            "format": str(FORMAT),
+            "type": args.type,
+            "kind": args.kind or stored.get("kind") or default_kind(args.type),
+            "created": stored.get("created") or stamp,
+            "updated": stamp,
+            "summary": args.summary,
+        }
+        expires = stored.get("expires") if args.expires is None else args.expires
+        if expires and expires != "none":
+            fields["expires"] = expires
+        content = render(fields, args.title, body)
+        if current is not None and same_fact(args.path, current, content):
             return {}
         if current is not None:
             check_base(args.path, current, args.base)
@@ -283,6 +352,7 @@ def remove(args: argparse.Namespace) -> None:
         current = show(head, args.path)
         if current is None:
             return {}
+        check_format(args.path, current)
         check_base(args.path, current, args.base)
         return {args.path: None}
 
@@ -342,6 +412,8 @@ def parse_args() -> argparse.Namespace:
     write.add_argument("--type", required=True, choices=TYPES)
     write.add_argument("--title", required=True)
     write.add_argument("--summary", required=True)
+    write.add_argument("--kind", choices=KINDS, help="rule holds until changed; state goes stale")
+    write.add_argument("--expires", metavar="YYYY-MM-DD|none", help="date the fact ends, or none")
     write.add_argument("--base", help="version from 'read', when the fact exists")
     return parser.parse_args()
 
