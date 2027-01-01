@@ -3,6 +3,7 @@
 import importlib.machinery
 import importlib.util
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -561,3 +562,83 @@ def test_fetch_that_started_a_child_is_killed_with_it(
     result = run("brief", "--deadline", "1", PATH=path)
     assert time.monotonic() - started < 4
     assert "origin did not answer" in result.stdout
+
+
+def failure_log(tmp_path: Path, clone: str = "a") -> str:
+    log = tmp_path / clone / ".git" / "agent-memory.log"
+    return log.read_text() if log.exists() else ""
+
+
+def test_unreachable_origin_is_logged_with_the_fact_path(run: Run, tmp_path: Path) -> None:
+    (tmp_path / "origin").rename(tmp_path / "gone")
+    run(*save("global/one.md"))
+    lines = failure_log(tmp_path).splitlines()
+    assert len(lines) == 1
+    assert " save global/one.md " in lines[0]
+    assert re.match(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ save ", lines[0])
+
+
+def test_failed_sync_is_logged_without_a_path(run: Run, tmp_path: Path) -> None:
+    (tmp_path / "origin").rename(tmp_path / "gone")
+    run("sync")
+    assert " sync - " in failure_log(tmp_path)
+
+
+def test_refusal_that_is_not_exit_4_is_not_logged(run: Run, tmp_path: Path) -> None:
+    run(*save("global/one.md"))
+    run(*save("global/one.md"), stdin="other")  # exit 3
+    assert failure_log(tmp_path) == ""
+
+
+def test_log_does_not_dirty_the_clone(run: Run, tmp_path: Path) -> None:
+    (tmp_path / "origin").rename(tmp_path / "gone")
+    run(*save("global/one.md"))
+    status = subprocess.run(["git", "-C", tmp_path / "a", "status", "--porcelain"],
+                            capture_output=True, text=True)
+    assert status.stdout == ""
+
+
+def test_missing_clone_writes_no_log(run: Run, tmp_path: Path) -> None:
+    run(*save("global/one.md"), clone="c")
+    assert not (tmp_path / "c").exists()
+
+
+def test_credentials_in_a_url_are_not_logged() -> None:
+    tool = load_tool()
+    assert "secret" not in tool.mask_credentials("fatal: https://user:secret@host/x.git")
+
+
+@pytest.mark.parametrize(
+    ("text", "secret"),
+    [
+        ("https://user:p@ss@host/x.git", "ss@"),
+        ("https://x-access-token:abc123@github.com/o/r.git", "abc123"),
+    ],
+)
+def test_mask_drops_every_password_shape(text: str, secret: str) -> None:
+    assert secret not in load_tool().mask_credentials(text)
+
+
+def test_log_that_cannot_be_written_keeps_exit_4(run: Run, tmp_path: Path) -> None:
+    (tmp_path / "a" / ".git" / "agent-memory.log").mkdir()
+    (tmp_path / "origin").rename(tmp_path / "gone")
+    assert run(*save("global/one.md")).returncode == 4
+
+
+def test_log_line_cannot_be_split_by_the_message(run: Run, tmp_path: Path) -> None:
+    (tmp_path / "origin").rename(tmp_path / "gone")
+    run("sync")
+    run(*save("global/one.md"))
+    assert len(failure_log(tmp_path).splitlines()) == 2
+
+
+def test_lock_held_is_logged(run: Run, env: dict[str, str], tmp_path: Path) -> None:
+    path = shim(tmp_path, env, "exec sleep 4", command="fetch")
+    holder = subprocess.Popen(
+        [TOOL, "sync"], env={**env, "AGENT_MEMORY_DIR": str(tmp_path / "a"), "PATH": path}
+    )
+    time.sleep(0.5)
+    result = run("sync", AGENT_MEMORY_TIMEOUT="0.1")
+    holder.wait()
+    assert result.returncode == 4
+    assert "holds the lock" in failure_log(tmp_path)

@@ -598,6 +598,40 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
+def mask_credentials(text: str) -> str:
+    """Drop user:password@ from URLs: git puts the remote URL in its errors.
+
+    The authority ends at the first slash, so a password that holds a slash
+    still leaks its tail.
+    """
+    return re.sub(r"(\w+://)[^/\s]*@", r"\1", text)
+
+
+def log_failure(args: argparse.Namespace, failure: Failure) -> None:
+    """Append one line per exit 4 to .git/agent-memory.log, to count lost saves.
+
+    Local to the clone and inside .git, so it cannot dirty the tree. It takes
+    no lock, because the lock itself may be why the command failed. It never
+    raises: a broken log must not change the exit code. It is never rotated,
+    since it gets one short line per failure and is read after a few weeks.
+    """
+    if failure.code != 4 or not (ROOT / ".git").is_dir():
+        return
+    try:
+        message = mask_credentials(" ".join(str(failure).split()))[:300]
+        path = " ".join(str(getattr(args, "path", "-")).split()) or "-"
+        when = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        line = f"{when} {args.command} {path} {message}\n".encode(errors="replace")
+        log = ROOT / ".git" / "agent-memory.log"
+        descriptor = os.open(log, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+        try:
+            os.write(descriptor, line)
+        finally:
+            os.close(descriptor)
+    except Exception:  # noqa: BLE001 - see the docstring
+        pass
+
+
 def main() -> int:
     args = parse_args()
     try:
@@ -619,6 +653,7 @@ def main() -> int:
             else:
                 {"read": read, "save": save, "remove": remove}[args.command](args)
     except Failure as failure:
+        log_failure(args, failure)
         print(f"agent-memory: {failure}", file=sys.stderr)
         return failure.code
     return 0
