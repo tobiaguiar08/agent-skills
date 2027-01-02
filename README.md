@@ -112,7 +112,10 @@ For the Cline CLI, `install` copies `hooks/cline/agent-hooks.ts` to
 3.0.77), so re-run `install` after the file changes. It never touches a
 file there that it did not write. The plugin starts the sync when the
 session starts and hands the text to the model once. It does not apply to
-the VS Code or JetBrains extension.
+the VS Code or JetBrains extension. After editing the plugin, run
+`hooks/cline/check-types.sh`: it type-checks the file in strict mode against
+the SDK types of the installed Cline CLI, with TypeScript fetched into a
+temporary directory.
 
 Other harnesses have no adapter: their hook contracts were not confirmed,
 and they keep the instruction in `AGENTS.md`. Add an adapter once one is
